@@ -201,4 +201,56 @@ class TransferLoopbackTest {
     fun decodeB64RejectsInvalidChars() {
         TransferProtocol.decodeB64("!!!!")
     }
+
+    @Test
+    fun sanitizeMimeTypeRejectsMalformedValues() {
+        assertEquals("audio/mpeg", TransferProtocol.sanitizeMimeType("audio/mpeg"))
+        assertEquals("application/octet-stream", TransferProtocol.sanitizeMimeType("bad mime/type; evil"))
+        assertEquals("application/octet-stream", TransferProtocol.sanitizeMimeType("../etc"))
+        assertEquals("application/octet-stream", TransferProtocol.sanitizeMimeType(null))
+    }
+
+    @Test
+    fun completedPartFileWithMatchingShaCommitsWithoutReupload() {
+        val tempDir = Files.createTempDirectory("waveshare-cached-").toFile()
+        val payload = ByteArray(12_000) { i -> ((i * 13) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "already.bin", size = payload.size.toLong(), sha256 = sha)
+
+        val partFile = File(tempDir, TransferProtocol.partFileName(meta.name, sha))
+        partFile.writeBytes(payload)
+
+        val committed = AtomicReference<File?>(null)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        committed.set(dest)
+                    }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get())
+        assertArrayEquals(payload, committed.get()!!.readBytes())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
 }

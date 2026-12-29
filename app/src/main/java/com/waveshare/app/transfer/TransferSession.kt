@@ -19,6 +19,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 data class FileItemMeta(
     val name: String,
@@ -57,6 +60,15 @@ object TransferProtocol {
     private const val B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     private const val MAX_FILE_COUNT = 1000
     private const val MAX_FILE_BYTES = 20L * 1024 * 1024 * 1024 // 20 GB safety cap
+    internal const val MAX_CHUNK_BYTES = 1024 * 1024 // 1 MB (comfortably below 2 MB frame cap)
+    private const val TRANSFER_IO_TIMEOUT_MS = 30_000
+    private const val PAIR_WAIT_TIMEOUT_MS = 75_000 // > 60s receiver prompt timeout
+    private val MIME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}\$")
+
+    internal fun sanitizeMimeType(raw: String?): String {
+        val candidate = raw?.trim().orEmpty()
+        return if (MIME_REGEX.matches(candidate)) candidate else "application/octet-stream"
+    }
 
     internal fun encodeB64(bytes: ByteArray): String {
         val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
@@ -164,11 +176,12 @@ object TransferProtocol {
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
         require(files.isNotEmpty()) { "No files to send" }
+        val safeChunkBytes = chunkBytes.coerceIn(4 * 1024, MAX_CHUNK_BYTES)
         val socket = Socket()
         socket.tcpNoDelay = true
         socket.keepAlive = true
         socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
-        socket.soTimeout = 30_000
+        socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
 
         return socket.use { s ->
             val input = DataInputStream(BufferedInputStream(s.getInputStream()))
@@ -218,7 +231,10 @@ object TransferProtocol {
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REQ, pairReq.toString().toByteArray(Charsets.UTF_8))
 
+                // Allow receiver up to 60s to tap Accept/Reject without premature sender timeout.
+                s.soTimeout = PAIR_WAIT_TIMEOUT_MS
                 val (respType, _) = readEncrypted(input, cipher)
+                s.soTimeout = TRANSFER_IO_TIMEOUT_MS
                 if (respType != FrameCodec.TYPE_PAIR_ACCEPT) {
                     onProgress(TransferProgress(false, "SEND", "", 0, grandTotal, 0, "상대방이 거절했습니다."))
                     return false
@@ -255,12 +271,14 @@ object TransferProtocol {
                                 }
                             }
                         }
-                        val buf = ByteArray(chunkBytes)
+                        val buf = ByteArray(safeChunkBytes)
+                        var sentForFile = startOffset
                         while (true) {
                             val read = fis.read(buf)
                             if (read <= 0) break
                             val chunk = if (read == buf.size) buf else buf.copyOf(read)
                             writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_CHUNK, chunk)
+                            sentForFile += read
                             totalSent += read
                             val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
                             onProgress(
@@ -274,6 +292,9 @@ object TransferProtocol {
                                     statusText = "전송 중: ${meta.name}"
                                 )
                             )
+                        }
+                        check(sentForFile == meta.size) {
+                            "Source stream shorter than declared size for ${meta.name}: $sentForFile < ${meta.size}"
                         }
                     }
 
@@ -318,7 +339,7 @@ object TransferProtocol {
         if (!stagingDir.exists()) stagingDir.mkdirs()
         socket.tcpNoDelay = true
         socket.keepAlive = true
-        socket.soTimeout = 30_000
+        socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
 
         return socket.use { s ->
             val input = DataInputStream(BufferedInputStream(s.getInputStream()))
@@ -365,7 +386,7 @@ object TransferProtocol {
                             name = FrameCodec.sanitizeFileName(o.getString("name")),
                             size = size,
                             sha256 = o.getString("sha256").lowercase(),
-                            mimeType = o.optString("mime", "application/octet-stream")
+                            mimeType = sanitizeMimeType(o.optString("mime", "application/octet-stream"))
                         )
                     )
                 }
@@ -400,11 +421,22 @@ object TransferProtocol {
                     }
 
                     val partFile = File(stagingDir, partFileName(safeName, expectedSha))
-                    val resumeOffset = if (partFile.exists() && partFile.length() in 1 until fileSize) {
-                        partFile.length()
-                    } else {
-                        if (partFile.exists()) partFile.delete()
-                        0L
+                    val resumeOffset = when {
+                        partFile.exists() && partFile.length() == fileSize -> {
+                            // Verify completed .part before discarding: skip re-upload if SHA matches!
+                            val cachedSha = runCatching { FileInputStream(partFile).use { computeSha256(it) } }.getOrNull()
+                            if (cachedSha != null && cachedSha.equals(expectedSha, ignoreCase = true)) {
+                                fileSize
+                            } else {
+                                partFile.delete()
+                                0L
+                            }
+                        }
+                        partFile.exists() && partFile.length() in 1 until fileSize -> partFile.length()
+                        else -> {
+                            if (partFile.exists()) partFile.delete()
+                            0L
+                        }
                     }
 
                     writeEncrypted(
@@ -490,10 +522,13 @@ class TransferServer(
     private val onPairRequest: (IncomingPairRequest) -> Boolean,
     private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit,
     private val onFileCommitted: (File) -> Unit,
-    private val onProgress: (TransferProgress) -> Unit
+    private val onProgress: (TransferProgress) -> Unit,
+    private val maxConcurrent: Int = 4
 ) {
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    private val pool = Executors.newFixedThreadPool(maxConcurrent)
+    private val slots = Semaphore(maxConcurrent)
 
     fun startLoop() {
         running = true
@@ -505,15 +540,28 @@ class TransferServer(
         while (running) {
             try {
                 val client = ss.accept()
-                TransferProtocol.handleIncomingConnection(
-                    socket = client,
-                    receiverName = receiverNameProvider(),
-                    stagingDir = stagingDirProvider(),
-                    onPairRequest = onPairRequest,
-                    onCommitFile = onCommitFile,
-                    onFileCommitted = onFileCommitted,
-                    onProgress = onProgress
-                )
+                if (!slots.tryAcquire()) {
+                    // Reject excess spam connections immediately without stalling accept().
+                    runCatching { client.close() }
+                    continue
+                }
+                pool.execute {
+                    try {
+                        TransferProtocol.handleIncomingConnection(
+                            socket = client,
+                            receiverName = receiverNameProvider(),
+                            stagingDir = stagingDirProvider(),
+                            onPairRequest = onPairRequest,
+                            onCommitFile = onCommitFile,
+                            onFileCommitted = onFileCommitted,
+                            onProgress = onProgress
+                        )
+                    } catch (_: Exception) {
+                        runCatching { client.close() }
+                    } finally {
+                        slots.release()
+                    }
+                }
             } catch (_: Exception) {
                 if (!running) break
             }
@@ -524,5 +572,7 @@ class TransferServer(
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
+        pool.shutdownNow()
+        runCatching { pool.awaitTermination(2, TimeUnit.SECONDS) }
     }
 }
