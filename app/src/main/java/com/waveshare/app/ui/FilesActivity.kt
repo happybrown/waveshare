@@ -435,8 +435,10 @@ class FilesActivity : AppCompatActivity() {
             }
             "document" -> {
                 collection = MediaStore.Files.getContentUri("external")
-                selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?"
-                args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT.toString())
+                if (Build.VERSION.SDK_INT >= 30) {
+                    selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?"
+                    args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT.toString())
+                }
             }
             else -> collection = MediaStore.Files.getContentUri("external")
         }

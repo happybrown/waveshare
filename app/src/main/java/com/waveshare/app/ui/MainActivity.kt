@@ -290,7 +290,7 @@ class MainActivity : AppCompatActivity() {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_manual_ip_title)
-            .setMessage(getString(R.string.dialog_manual_ip_message, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT))
+            .setMessage(getString(R.string.dialog_manual_ip_message))
             .setView(input)
             .setNegativeButton(R.string.action_cancel, null)
             .setPositiveButton(R.string.dialog_manual_ip_connect) { _, _ ->
@@ -589,7 +589,7 @@ class MainActivity : AppCompatActivity() {
         val myIp = NetworkUtils.localIpv4Address()
         myIpAddress = myIp
         binding.txtMyIp.text = if (myIp != null) {
-            getString(R.string.my_ip_format, myIp, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)
+            getString(R.string.my_ip_format, myIp)
         } else {
             getString(R.string.my_ip_unavailable)
         }
