@@ -18,15 +18,18 @@ android {
     }
 
     signingConfigs {
-        val ksPath = System.getenv("KEYSTORE_FILE")
-        val ksPass = System.getenv("KEYSTORE_PASSWORD")
-        val kAlias = System.getenv("KEY_ALIAS")
-        val kPass = System.getenv("KEY_PASSWORD")
+        fun envFirst(vararg names: String): String? =
+            names.firstNotNullOfOrNull { name -> System.getenv(name)?.takeIf { it.isNotBlank() } }
+
+        val ksPath = envFirst("WAVESHARE_KEYSTORE_FILE", "KEYSTORE_FILE")
+        val ksPass = envFirst("WAVESHARE_KEYSTORE_PASSWORD", "KEYSTORE_PASSWORD")
+        val kAlias = envFirst("WAVESHARE_KEY_ALIAS", "KEY_ALIAS")
+        val kPass = envFirst("WAVESHARE_KEY_PASSWORD", "KEY_PASSWORD")
         val envPairs = listOf(
-            "KEYSTORE_FILE" to ksPath,
-            "KEYSTORE_PASSWORD" to ksPass,
-            "KEY_ALIAS" to kAlias,
-            "KEY_PASSWORD" to kPass
+            "WAVESHARE_KEYSTORE_FILE / KEYSTORE_FILE" to ksPath,
+            "WAVESHARE_KEYSTORE_PASSWORD / KEYSTORE_PASSWORD" to ksPass,
+            "WAVESHARE_KEY_ALIAS / KEY_ALIAS" to kAlias,
+            "WAVESHARE_KEY_PASSWORD / KEY_PASSWORD" to kPass
         )
         val presentCount = envPairs.count { !it.second.isNullOrBlank() }
         when {
