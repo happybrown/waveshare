@@ -1,6 +1,8 @@
 package com.waveshare.app.ui
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,6 +11,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -24,11 +28,16 @@ import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
 import com.waveshare.app.service.TransferForegroundService
 import com.waveshare.app.storage.StorageAdapter
+import com.waveshare.app.storage.TransferHistoryStore
+import com.waveshare.app.storage.TransferRecord
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.NetworkUtils
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var discovery: UdpDiscoveryEngine
     private lateinit var storage: StorageAdapter
+    private lateinit var historyStore: TransferHistoryStore
     private var selectedFolderUri: Uri? = null
     private var targetPeerForSend: PeerDevice? = null
     private var latestPeers: List<PeerDevice> = emptyList()
@@ -79,9 +89,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         storage = StorageAdapter(this)
+        historyStore = TransferHistoryStore(this)
         discovery = UdpDiscoveryEngine(
             context = this,
-            deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }
+            deviceNameProvider = { currentDeviceName() }
         )
 
         val tierLabel = if (DeviceTier.isLowRamTier(this)) "경량 모드 (Low-RAM)" else "표준 모드"
@@ -103,7 +114,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         requestNotifPermissionIfNeeded()
-        TransferForegroundService.start(this)
+        val bgEnabled = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, true)
+        if (bgEnabled) {
+            TransferForegroundService.start(this)
+        }
+        renderHistory()
 
         getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
             .getString(TransferForegroundService.KEY_FOLDER_URI, null)
@@ -133,6 +149,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnManualConnect.setOnClickListener { showManualIpDialog() }
+        binding.btnSendClipboard.setOnClickListener { queueClipboardText() }
+        binding.btnClearHistory.setOnClickListener {
+            historyStore.clear()
+            renderHistory()
+            Toast.makeText(this, "전송 기록을 지웠습니다.", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnSettings.setOnClickListener { showSettingsDialog() }
+        binding.btnExit.setOnClickListener { showExitConfirmDialog() }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -281,7 +305,7 @@ class MainActivity : AppCompatActivity() {
                 val ok = TransferProtocol.sendFiles(
                     host = peer.ipAddress,
                     port = peer.transferPort,
-                    senderName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                    senderName = currentDeviceName(),
                     files = items,
                     chunkBytes = DeviceTier.recommendedChunkBytes(this@MainActivity),
                     onSasReady = { sas ->
@@ -293,7 +317,20 @@ class MainActivity : AppCompatActivity() {
                         launch(Dispatchers.Main) { updateTransferProgressUi(p) }
                     }
                 )
+                val totalBytes = items.sumOf { it.first.size }
+                val labelName = if (items.size == 1) items[0].first.name else "${items[0].first.name} 외 ${items.size - 1}개"
+                historyStore.add(
+                    TransferRecord(
+                        direction = "SEND",
+                        fileName = labelName,
+                        bytes = totalBytes,
+                        peerName = peer.displayName,
+                        timestampMs = System.currentTimeMillis(),
+                        success = ok
+                    )
+                )
                 withContext(Dispatchers.Main) {
+                    renderHistory()
                     Toast.makeText(
                         this@MainActivity,
                         if (ok) "전송 완료!" else "전송이 중단되었거나 거절되었습니다.",
@@ -344,6 +381,105 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshMyIpDisplay()
+        renderHistory()
+    }
+
+    private fun currentDeviceName(): String {
+        val custom = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+            .getString(TransferForegroundService.KEY_DEVICE_ALIAS, null)?.trim()
+        return if (!custom.isNullOrEmpty()) custom else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    }
+
+    private fun renderHistory() {
+        val records = historyStore.load()
+        if (records.isEmpty()) {
+            binding.txtHistory.text = "전송 기록 없음"
+            return
+        }
+        val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+        binding.txtHistory.text = records.take(8).joinToString("\n") { r ->
+            val icon = if (r.direction == "SEND") "↑" else "↓"
+            val status = if (r.success) "" else " (실패)"
+            val sizeKb = r.bytes / 1024L
+            val time = fmt.format(Date(r.timestampMs))
+            "$icon ${r.fileName} · ${sizeKb}KB$status · $time"
+        }
+    }
+
+    private fun queueClipboardText() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isBlank()) {
+            Toast.makeText(this, "클립보드에 보낼 텍스트가 없습니다.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+        val tmp = File(cacheDir, "clipboard_$stamp.txt")
+        tmp.writeText(text, Charsets.UTF_8)
+        pendingShareUris = listOf(Uri.fromFile(tmp))
+        binding.txtScanStatus.text = "클립보드 텍스트 준비됨 (${text.length}자) · 보낼 기기를 선택하세요"
+        if (latestPeers.isNotEmpty()) {
+            showPeerPickerDialog(latestPeers)
+        } else {
+            showManualIpDialog()
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val aliasInput = EditText(this).apply {
+            hint = "내 기기 별명 (예: 거실 갤럭시탭 A6)"
+            setText(prefs.getString(TransferForegroundService.KEY_DEVICE_ALIAS, ""))
+            setSingleLine()
+        }
+        val bgSwitch = Switch(this).apply {
+            text = "백그라운드 파일 수신 대기 유지"
+            isChecked = prefs.getBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, true)
+            setPadding(0, 28, 0, 12)
+        }
+        container.addView(aliasInput)
+        container.addView(bgSwitch)
+
+        val versionName = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrDefault("0.4.0-m4")
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("앱 설정 (v$versionName)")
+            .setView(container)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("저장") { _, _ ->
+                val alias = aliasInput.text.toString().trim()
+                val bgOn = bgSwitch.isChecked
+                prefs.edit()
+                    .putString(TransferForegroundService.KEY_DEVICE_ALIAS, alias)
+                    .putBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, bgOn)
+                    .apply()
+                if (bgOn) {
+                    TransferForegroundService.start(this)
+                } else {
+                    TransferForegroundService.stop(this)
+                }
+                Toast.makeText(this, "설정이 저장되었습니다.", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showExitConfirmDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("WaveShare 종료")
+            .setMessage("백그라운드 수신 대기 서비스도 함께 중지하고 앱을 완전히 종료할까요?")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("완전 종료") { _, _ ->
+                discovery.stop()
+                TransferForegroundService.stop(this)
+                finishAffinity()
+            }
+            .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -89,7 +89,11 @@ class TransferForegroundService : Service() {
         if (server != null) return
         val srv = TransferServer(
             port = UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT,
-            receiverNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim() },
+            receiverNameProvider = {
+                val custom = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .getString(KEY_DEVICE_ALIAS, null)?.trim()
+                if (!custom.isNullOrEmpty()) custom else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            },
             stagingDirProvider = { stagingDir() },
             onPairRequest = { req ->
                 if (!storage.hasEnoughInternalSpace(req.totalBytes)) {
@@ -123,6 +127,18 @@ class TransferForegroundService : Service() {
             },
             onFileCommitted = { file ->
                 updateNotification("저장 완료: ${file.name}", 100, false)
+                runCatching {
+                    com.waveshare.app.storage.TransferHistoryStore(applicationContext).add(
+                        com.waveshare.app.storage.TransferRecord(
+                            direction = "RECV",
+                            fileName = file.name,
+                            bytes = file.length(),
+                            peerName = "LAN",
+                            timestampMs = System.currentTimeMillis(),
+                            success = true
+                        )
+                    )
+                }
             },
             onProgress = { progress ->
                 if (progress.active) refreshWakeLock()
@@ -229,6 +245,8 @@ class TransferForegroundService : Service() {
     companion object {
         const val PREFS_NAME = "waveshare"
         const val KEY_FOLDER_URI = "folder_uri"
+        const val KEY_DEVICE_ALIAS = "device_alias"
+        const val KEY_BACKGROUND_ENABLED = "bg_enabled"
 
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001
@@ -248,6 +266,10 @@ class TransferForegroundService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, TransferForegroundService::class.java))
         }
     }
 }
