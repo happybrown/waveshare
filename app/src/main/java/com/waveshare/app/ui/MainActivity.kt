@@ -1,6 +1,7 @@
 package com.waveshare.app.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,7 +11,9 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.Toast
@@ -57,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingShareUris: List<Uri> = emptyList()
     private var scanning = true
     private var shownPromptId: Long = -1L
+    private var myIpAddress: String? = null
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -162,8 +166,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnClearHistory.setOnClickListener {
             historyStore.clear()
             renderHistory()
-            Toast.makeText(this, "전송 기록을 지웠습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.history_cleared, Toast.LENGTH_SHORT).show()
         }
+        binding.btnHelp.setOnClickListener { showHelpDialog(firstRun = false) }
+        binding.txtMyIp.setOnClickListener { copyMyIp() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnExit.setOnClickListener { showExitConfirmDialog() }
 
@@ -199,6 +205,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         handleShareIntent(intent)
+        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        if (savedInstanceState == null && pendingShareUris.isEmpty() &&
+            !prefs.getBoolean(KEY_HELP_DISMISSED, false)
+        ) {
+            showHelpDialog(firstRun = true)
+        }
+    }
+
+    /** First-run 3-step guide; reopenable anytime from the help button. */
+    private fun showHelpDialog(firstRun: Boolean) {
+        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val dontShow = CheckBox(this).apply {
+            text = getString(R.string.help_dont_show_again)
+            visibility = if (firstRun) View.VISIBLE else View.GONE
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+            addView(TextView(this@MainActivity).apply { text = getString(R.string.help_body) })
+            addView(dontShow)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.help_title)
+            .setView(content)
+            .setPositiveButton(if (firstRun) R.string.help_start else R.string.help_close) { _, _ ->
+                if (firstRun && dontShow.isChecked) {
+                    prefs.edit().putBoolean(KEY_HELP_DISMISSED, true).apply()
+                }
+            }
+            .show()
+    }
+
+    private fun copyMyIp() {
+        val ip = myIpAddress ?: return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("WaveShare IP", ip))
+        Toast.makeText(this, getString(R.string.ip_copied, ip), Toast.LENGTH_SHORT).show()
     }
 
     /** Tappable peer rows; empty state stays visible until a device appears. */
@@ -520,10 +564,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshMyIpDisplay() {
         val myIp = NetworkUtils.localIpv4Address()
+        myIpAddress = myIp
         binding.txtMyIp.text = if (myIp != null) {
-            "내 IP: $myIp:${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT}"
+            getString(R.string.my_ip_format, myIp, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)
         } else {
-            "내 IP: Wi-Fi 연결 확인 필요"
+            getString(R.string.my_ip_unavailable)
         }
     }
 
@@ -573,6 +618,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_LAST_PEER_IP = "last_peer_ip"
+        private const val KEY_HELP_DISMISSED = "help_dismissed"
         private const val STATE_PENDING_URIS = "state_pending_uris"
     }
 }

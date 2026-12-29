@@ -42,15 +42,31 @@
                     android:id="@+id/txtMyIp"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/my_ip_cd"
+                    android:focusable="true"
+                    android:minHeight="48dp"
+                    android:paddingVertical="12dp"
                     android:text="@string/my_ip_placeholder"
                     android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
             </LinearLayout>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnHelp"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:minHeight="48dp"
+                android:text="@string/help" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSettings"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minWidth="64dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
                 android:minHeight="48dp"
                 android:text="@string/settings" />
             <com.google.android.material.button.MaterialButton
@@ -59,7 +75,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                android:minWidth="64dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
                 android:minHeight="48dp"
                 android:text="@string/exit" />
         </LinearLayout>

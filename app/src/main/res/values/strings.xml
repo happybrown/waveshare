@@ -24,4 +24,15 @@
     <string name="history_empty">전송 기록이 없어요\n첫 전송을 마치면 여기에 남아요</string>
     <string name="peer_send_cd">%1$s에 파일 보내기</string>
     <string name="progress_cd">전송 진행률</string>
+    <string name="help">도움말</string>
+    <string name="help_title">WaveShare 사용법</string>
+    <string name="help_body">1. 두 기기를 같은 Wi-Fi에 연결하세요.\n\n2. 주변 기기 목록에서 상대를 누르거나, 목록에 없으면 \'IP 직접 연결\'로 상대 화면의 내 IP를 입력하세요. 내 IP를 누르면 복사돼요.\n\n3. 양쪽 화면의 6자리 확인 코드가 같은지 보고, 받는 쪽에서 수락하면 암호화 전송이 시작돼요.</string>
+    <string name="help_dont_show_again">다시 보지 않기</string>
+    <string name="help_start">시작하기</string>
+    <string name="help_close">닫기</string>
+    <string name="my_ip_format">내 IP: %1$s:%2$d (눌러서 복사)</string>
+    <string name="my_ip_unavailable">내 IP: Wi-Fi 연결 확인 필요</string>
+    <string name="my_ip_cd">내 IP 주소, 눌러서 복사</string>
+    <string name="ip_copied">IP 주소를 복사했어요: %1$s</string>
+    <string name="history_cleared">전송 기록을 지웠습니다.</string>
 </resources>
