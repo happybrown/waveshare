@@ -20,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 - **Dialog strings** (IP connect, peer picker, incoming pair request, settings, exit) moved into `strings.xml`.
 
 ### Fixed
+- **Version from tag / gradle.properties**: `appVersion` lives in `gradle.properties` as the local default; the release workflow reads the `vX.Y.Z` tag and passes `-PappVersion=X.Y.Z`, and `versionCode` is derived from it (`major*10000 + minor*100 + patch`, so `0.7.0` → `700`). APK filename uses the same version.
 - **APK filename version mismatch**: the APK filename now derives from `versionName` (single `appVersionName` value), so releases no longer ship as `WaveShare-0.6.9-release.apk` while the app reports `0.7.0`.
 - **Unknown-size content URIs**: when `OpenableColumns.SIZE` is null, the stream is staged to cache to learn its real length instead of declaring size 0 (which made the receiver reject chunks as oversized).
 - **Dark-mode status-bar icons**: Split `Base.Theme.WaveShare` from `Theme.WaveShare` and override `android:windowLightStatusBar=false` in `values-night/themes.xml` so status-bar icons stay legible in night mode.
