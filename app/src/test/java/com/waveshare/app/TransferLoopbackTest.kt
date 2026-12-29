@@ -80,9 +80,15 @@ class TransferLoopbackTest {
         val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
         val meta = FileItemMeta(name = "episode.mp3", size = payload.size.toLong(), sha256 = sha)
 
-        // Pre-populate first 40,000 bytes in the SHA-scoped .part file.
+        // Pre-populate first 40,000 bytes in the SHA-scoped .part file WITH matching .part.meta sidecar.
+        val prefix = payload.copyOfRange(0, 40_000)
         val partFile = File(tempDir, TransferProtocol.partFileName(meta.name, sha))
-        partFile.writeBytes(payload.copyOfRange(0, 40_000))
+        partFile.writeBytes(prefix)
+        val prefixSha = TransferProtocol.computeSha256(ByteArrayInputStream(prefix))
+        TransferProtocol.partMetaFile(partFile).writeText(
+            """{"expectedSha":"$sha","prefixLen":40000,"prefixSha":"$prefixSha"}""",
+            Charsets.UTF_8
+        )
 
         // Different-content same-name .part file must NOT collide.
         val otherPart = File(tempDir, TransferProtocol.partFileName(meta.name, "deadbeef00001111"))
@@ -120,6 +126,52 @@ class TransferLoopbackTest {
         assertTrue(recvFuture.get())
         assertArrayEquals(payload, committed.get()!!.readBytes())
         assertTrue(otherPart.exists()) // untouched
+        assertFalse(TransferProtocol.partMetaFile(partFile).exists()) // cleaned after commit
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun corruptedPartialWithoutValidMetaRestartsFromZeroAndSucceeds() {
+        val tempDir = Files.createTempDirectory("waveshare-badmeta-").toFile()
+        val payload = ByteArray(80_000) { i -> ((i * 29 + 7) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "corrupt_partial.bin", size = payload.size.toLong(), sha256 = sha)
+
+        val partFile = File(tempDir, TransferProtocol.partFileName(meta.name, sha))
+        partFile.writeBytes(ByteArray(20_000) { 0x55.toByte() }) // corrupted prefix, no .meta
+
+        val committed = AtomicReference<File?>(null)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        committed.set(dest)
+                    }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            chunkBytes = 16 * 1024
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get())
+        assertArrayEquals(payload, committed.get()!!.readBytes())
         exec.shutdownNow()
         tempDir.deleteRecursively()
     }

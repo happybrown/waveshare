@@ -11,16 +11,54 @@ android {
         applicationId = "com.waveshare.app"
         minSdk = 22 // Galaxy Tab A6 7.0 (Android 5.1.1) & 10.1 (Android 8.1)
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-m2"
+        versionCode = 4
+        versionName = "0.4.0-m4"
 
         vectorDrawables.useSupportLibrary = true
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("KEYSTORE_FILE")
+        val ksPass = System.getenv("KEYSTORE_PASSWORD")
+        val kAlias = System.getenv("KEY_ALIAS")
+        val kPass = System.getenv("KEY_PASSWORD")
+        val envPairs = listOf(
+            "KEYSTORE_FILE" to ksPath,
+            "KEYSTORE_PASSWORD" to ksPass,
+            "KEY_ALIAS" to kAlias,
+            "KEY_PASSWORD" to kPass
+        )
+        val presentCount = envPairs.count { !it.second.isNullOrBlank() }
+        when {
+            presentCount == envPairs.size -> {
+                val ksFile = file(ksPath!!)
+                if (!ksFile.exists()) {
+                    throw org.gradle.api.GradleException("KEYSTORE_FILE does not exist: $ksPath")
+                }
+                create("release") {
+                    storeFile = ksFile
+                    storePassword = ksPass
+                    keyAlias = kAlias
+                    keyPassword = kPass
+                }
+            }
+            presentCount > 0 -> {
+                val missing = envPairs.filter { it.second.isNullOrBlank() }.joinToString(", ") { it.first }
+                throw org.gradle.api.GradleException(
+                    "Incomplete release signing configuration. Missing env var(s): $missing"
+                )
+            }
+            else -> {
+                logger.warn("WaveShare: No KEYSTORE_* env vars set — release APK will be built UNSIGNED.")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

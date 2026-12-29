@@ -133,6 +133,39 @@ object TransferProtocol {
         return ".$safeName.$tag.part"
     }
 
+    internal fun partMetaFile(partFile: File): File = File(partFile.parentFile, "${partFile.name}.meta")
+
+    private fun writePartMeta(partFile: File, expectedSha256: String, prefixLen: Long, prefixSha256: String) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("expectedSha", expectedSha256.lowercase())
+                put("prefixLen", prefixLen)
+                put("prefixSha", prefixSha256.lowercase())
+            }
+            partMetaFile(partFile).writeText(json.toString(), Charsets.UTF_8)
+        }
+    }
+
+    private fun isPartialPrefixValid(partFile: File, expectedSha256: String): Boolean {
+        val metaFile = partMetaFile(partFile)
+        if (!metaFile.exists()) return false
+        return runCatching {
+            val json = JSONObject(metaFile.readText(Charsets.UTF_8))
+            val savedExpected = json.optString("expectedSha", "")
+            val savedLen = json.optLong("prefixLen", -1L)
+            val savedPrefixSha = json.optString("prefixSha", "")
+            if (!savedExpected.equals(expectedSha256, ignoreCase = true)) return false
+            if (savedLen != partFile.length() || savedLen <= 0L) return false
+            val actualPrefixSha = FileInputStream(partFile).use { computeSha256(it) }
+            actualPrefixSha.equals(savedPrefixSha, ignoreCase = true)
+        }.getOrDefault(false)
+    }
+
+    private fun cleanupPartAndMeta(partFile: File) {
+        runCatching { partFile.delete() }
+        runCatching { partMetaFile(partFile).delete() }
+    }
+
     fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(bufferSize)
@@ -423,18 +456,24 @@ object TransferProtocol {
                     val partFile = File(stagingDir, partFileName(safeName, expectedSha))
                     val resumeOffset = when {
                         partFile.exists() && partFile.length() == fileSize -> {
-                            // Verify completed .part before discarding: skip re-upload if SHA matches!
                             val cachedSha = runCatching { FileInputStream(partFile).use { computeSha256(it) } }.getOrNull()
                             if (cachedSha != null && cachedSha.equals(expectedSha, ignoreCase = true)) {
                                 fileSize
                             } else {
-                                partFile.delete()
+                                cleanupPartAndMeta(partFile)
                                 0L
                             }
                         }
-                        partFile.exists() && partFile.length() in 1 until fileSize -> partFile.length()
+                        partFile.exists() && partFile.length() in 1 until fileSize -> {
+                            if (isPartialPrefixValid(partFile, expectedSha)) {
+                                partFile.length()
+                            } else {
+                                cleanupPartAndMeta(partFile)
+                                0L
+                            }
+                        }
                         else -> {
-                            if (partFile.exists()) partFile.delete()
+                            if (partFile.exists()) cleanupPartAndMeta(partFile)
                             0L
                         }
                     }
@@ -448,40 +487,52 @@ object TransferProtocol {
 
                     var fileBytes = resumeOffset
                     totalReceived += resumeOffset
-                    FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
-                        while (fileBytes < fileSize) {
-                            val (chunkType, chunk) = readEncrypted(input, cipher)
-                            require(chunkType == FrameCodec.TYPE_FILE_CHUNK) { "Expected FILE_CHUNK" }
-                            val remaining = fileSize - fileBytes
-                            require(chunk.size.toLong() <= remaining) {
-                                "Received chunk exceeds declared file size ($fileSize)"
-                            }
-                            fos.write(chunk)
-                            fileBytes += chunk.size
-                            totalReceived += chunk.size
-                            val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
-                            onProgress(
-                                TransferProgress(
-                                    active = true,
-                                    direction = "RECV",
-                                    fileName = safeName,
-                                    transferredBytes = totalReceived,
-                                    totalBytes = computedTotal,
-                                    speedBytesPerSec = (totalReceived / elapsedSec).toLong(),
-                                    statusText = "수신 중: $safeName"
+                    try {
+                        FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
+                            while (fileBytes < fileSize) {
+                                val (chunkType, chunk) = readEncrypted(input, cipher)
+                                require(chunkType == FrameCodec.TYPE_FILE_CHUNK) { "Expected FILE_CHUNK" }
+                                val remaining = fileSize - fileBytes
+                                require(chunk.size.toLong() <= remaining) {
+                                    "Received chunk exceeds declared file size ($fileSize)"
+                                }
+                                fos.write(chunk)
+                                fileBytes += chunk.size
+                                totalReceived += chunk.size
+                                val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
+                                onProgress(
+                                    TransferProgress(
+                                        active = true,
+                                        direction = "RECV",
+                                        fileName = safeName,
+                                        transferredBytes = totalReceived,
+                                        totalBytes = computedTotal,
+                                        speedBytesPerSec = (totalReceived / elapsedSec).toLong(),
+                                        statusText = "수신 중: $safeName"
+                                    )
                                 )
-                            )
+                            }
+                            fos.fd.sync()
                         }
-                        fos.fd.sync()
+                    } catch (e: Exception) {
+                        // Persist partial prefix SHA-256 so the next resume can verify it safely.
+                        if (partFile.exists() && partFile.length() in 1 until fileSize) {
+                            runCatching {
+                                val prefixSha = FileInputStream(partFile).use { computeSha256(it) }
+                                writePartMeta(partFile, expectedSha, partFile.length(), prefixSha)
+                            }
+                        }
+                        throw e
                     }
 
                     val actualSha = FileInputStream(partFile).use { computeSha256(it) }
                     val ok = actualSha.equals(expectedSha, ignoreCase = true)
                     if (ok) {
                         onCommitFile(partFile, safeName, expectedMeta.mimeType)
+                        runCatching { partMetaFile(partFile).delete() }
                         onFileCommitted(partFile)
                     } else {
-                        partFile.delete()
+                        cleanupPartAndMeta(partFile)
                     }
 
                     writeEncrypted(
