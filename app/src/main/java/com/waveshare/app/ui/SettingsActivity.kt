@@ -142,7 +142,7 @@ class SettingsActivity : AppCompatActivity() {
         fun px(dp: Int) = (dp * d).toInt()
 
         val inputLayout = TextInputLayout(this).apply {
-            hint = getString(R.string.settings_name_title)
+            isHintEnabled = false
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxCornerRadii(px(14).toFloat(), px(14).toFloat(), px(14).toFloat(), px(14).toFloat())
             setCounterEnabled(true)
@@ -155,6 +155,7 @@ class SettingsActivity : AppCompatActivity() {
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             maxLines = 1
             setSingleLine()
+            setPadding(px(14), px(12), px(14), px(12))
         }
         inputLayout.addView(input)
 
@@ -214,13 +215,27 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = px(12) })
 
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.settings_name_dialog_title)
             .setView(container)
-            .setNeutralButton(R.string.settings_name_reset) { _, _ -> saveDisplayName(null) }
             .setNegativeButton(R.string.action_cancel, null)
             .setPositiveButton(R.string.action_save) { _, _ -> saveDisplayName(input.text?.toString()) }
-            .show()
+            .create()
+
+        // Inline reset action so the bottom bar stays a clean 2-button horizontal row.
+        val resetLink = TextView(this).apply {
+            text = getString(R.string.settings_name_reset)
+            setTextColor(ContextCompat.getColor(context, R.color.ws_accent))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(4), px(10), px(4), px(2))
+            setOnClickListener {
+                saveDisplayName(null)
+                dialog.dismiss()
+            }
+        }
+        container.addView(resetLink)
+        dialog.show()
     }
 
     private fun saveDisplayName(raw: String?) {
