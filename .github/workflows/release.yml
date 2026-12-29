@@ -33,6 +33,17 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Read version from tag
+        id: ver
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::태그는 v1.2.3 형식이어야 합니다 (받은 값: $TAG)"
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
       - name: Decode release keystore
         shell: bash
         run: |
@@ -45,7 +56,7 @@ jobs:
           WAVESHARE_KEYSTORE_PASSWORD: ${{ secrets.WAVESHARE_KEYSTORE_PASSWORD }}
           WAVESHARE_KEY_ALIAS: waveshare
           WAVESHARE_KEY_PASSWORD: ${{ secrets.WAVESHARE_KEYSTORE_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon -PappVersion=${{ steps.ver.outputs.version }}
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
