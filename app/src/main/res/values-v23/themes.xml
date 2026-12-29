@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- windowLightStatusBar is API 23+; transparent status bar over a light background needs dark icons. -->
+    <style name="Theme.WaveShare" parent="Base.Theme.WaveShare">
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
