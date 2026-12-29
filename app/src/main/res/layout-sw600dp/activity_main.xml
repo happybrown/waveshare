@@ -153,18 +153,71 @@
                             android:text="@string/main_storage_free_placeholder"
                             android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
 
-                        <com.google.android.material.progressindicator.LinearProgressIndicator
-                            android:id="@+id/barStorageMain"
+                        <com.waveshare.app.ui.SegmentedStorageBar
+                            android:id="@+id/barStorageSegments"
+                            android:layout_width="match_parent"
+                            android:layout_height="14dp"
+                            android:layout_marginTop="14dp"
+                            android:contentDescription="@string/main_storage_breakdown_cd" />
+
+                        <TextView
+                            android:id="@+id/txtBreakdownLegend"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="14dp"
-                            android:contentDescription="@string/main_storage_cd"
-                            android:max="100"
-                            android:progress="0"
-                            app:indicatorColor="@color/ws_accent"
-                            app:trackColor="@color/ws_subtle"
-                            app:trackCornerRadius="5dp"
-                            app:trackThickness="10dp" />
+                            android:layout_marginTop="10dp"
+                            android:fontFeatureSettings="tnum"
+                            android:lineSpacingMultiplier="1.3"
+                            android:textColor="@color/ws_text_secondary"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Every-file access hint (Android 11+ until granted) -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardAllFilesAccess"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:visibility="gone"
+                    app:cardBackgroundColor="@color/ws_accent_soft"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/ws_accent_soft"
+                    app:strokeWidth="0dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/all_files_banner_title"
+                            android:textColor="@color/ws_text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingMultiplier="1.3"
+                            android:text="@string/all_files_banner_body"
+                            android:textColor="@color/ws_text_secondary"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnGrantAllFiles"
+                            style="@style/Widget.WaveShare.Button"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:minHeight="44dp"
+                            android:text="@string/all_files_grant"
+                            android:textSize="13sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
@@ -746,6 +799,62 @@
                                 android:layout_height="wrap_content"
                                 android:text="@string/pick_folder" />
                         </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Recent files quick preview -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardRecentFiles"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:layout_marginBottom="8dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/main_recent_files_title"
+                                android:textAppearance="@style/TextAppearance.WaveShare.Section" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnRecentAll"
+                                style="@style/Widget.WaveShare.SmallTextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/main_recent_files_all" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/recentFilesList"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical" />
+
+                        <TextView
+                            android:id="@+id/txtRecentFilesEmpty"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingStart="6dp"
+                            android:paddingTop="8dp"
+                            android:paddingBottom="10dp"
+                            android:text="@string/main_recent_files_empty"
+                            android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
             </LinearLayout>

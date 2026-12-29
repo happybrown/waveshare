@@ -15,15 +15,19 @@ import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.LruCache
 import android.util.Size
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.MimeTypeMap
 import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -31,6 +35,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -39,13 +44,18 @@ import com.waveshare.app.databinding.ActivityFilesBinding
 import com.waveshare.app.databinding.ItemFileBinding
 import com.waveshare.app.databinding.ItemFileGridBinding
 import com.waveshare.app.databinding.ItemFileHeaderBinding
+import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.ConflictPolicy
 import com.waveshare.app.util.FileEntryInfo
 import com.waveshare.app.util.FileNames
+import com.waveshare.app.util.FileScanRules
 import com.waveshare.app.util.FileSort
+import com.waveshare.app.util.LocalFileItem
+import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.resolveConflictName
 import com.waveshare.app.util.sortFileEntries
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -87,8 +97,13 @@ class FilesActivity : AppCompatActivity() {
         val path: String = "",
         val header: String? = null,
         val zipEntry: String? = null,
-        val trashId: String? = null
+        val trashId: String? = null,
+        /** Set for raw filesystem rows listed with "all files access" (Download/Documents). */
+        val file: File? = null
     )
+
+    /** One tappable pill in the breadcrumb bar. A null [onClick] marks the current location. */
+    private data class Crumb(val label: String, val onClick: (() -> Unit)?)
 
     private lateinit var binding: ActivityFilesBinding
     private var rootUri: Uri? = null
@@ -111,6 +126,12 @@ class FilesActivity : AppCompatActivity() {
     private var gridView = false
     private var zipSource: Entry? = null
     private var favoriteUris: MutableSet<String> = mutableSetOf()
+
+    // Raw filesystem state (Android 11+ "all files access"): folder stack for the
+    // Download/Documents/recent categories and the last known permission answer.
+    private val fsStack = ArrayDeque<File>()
+    private var allFilesAccess = false
+    private var lastResumeAccess = false
 
     private val thumbCache = LruCache<String, Bitmap>(64)
 
@@ -148,6 +169,9 @@ class FilesActivity : AppCompatActivity() {
         binding = ActivityFilesBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        allFilesAccess = AllFilesAccess.hasAllFilesAccess(this)
+        lastResumeAccess = allFilesAccess
+
         val p = prefs()
         sort = runCatching { FileSort.valueOf(p.getString(KEY_SORT, FileSort.NAME.name)!!) }
             .getOrDefault(FileSort.NAME)
@@ -162,6 +186,8 @@ class FilesActivity : AppCompatActivity() {
         val savedStack = savedInstanceState?.getStringArrayList(STATE_STACK)
         if (!savedStack.isNullOrEmpty()) savedStack.forEach { stack.addLast(Uri.parse(it)) }
         else rootUri?.let { stack.addLast(it) }
+        savedInstanceState?.getStringArrayList(STATE_FS_STACK)
+            ?.forEach { path -> fsStack.addLast(File(path)) }
         savedInstanceState?.getStringArrayList(STATE_SELECTED)
             ?.forEach { selected.add(Uri.parse(it)) }
         query = savedInstanceState?.getString(STATE_QUERY, "") ?: ""
@@ -179,6 +205,13 @@ class FilesActivity : AppCompatActivity() {
             applyViewMode()
         }
         binding.btnFilesOptions.setOnClickListener { showMoreMenu() }
+        binding.btnGrantAllFiles.setOnClickListener {
+            if (!AllFilesAccess.openSettings(this)) {
+                toast(getString(R.string.all_files_settings_missing))
+            }
+        }
+        binding.btnPickFolderBanner.setOnClickListener { rootPicker.launch(rootUri) }
+        binding.btnFilesFab.setOnClickListener { showFabMenu() }
         binding.btnCatRecent.setOnClickListener { openCategory("recent") }
         binding.btnCatImage.setOnClickListener { openCategory("image") }
         binding.btnCatVideo.setOnClickListener { openCategory("video") }
@@ -245,10 +278,25 @@ class FilesActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList(STATE_STACK, ArrayList(stack.map { it.toString() }))
+        outState.putStringArrayList(STATE_FS_STACK, ArrayList(fsStack.map { it.absolutePath }))
         outState.putStringArrayList(STATE_SELECTED, ArrayList(selected.map { it.toString() }))
         outState.putString(STATE_QUERY, query)
         outState.putString(STATE_MODE, mode.name)
         outState.putString(STATE_CATEGORY, category)
+    }
+
+    /** Refreshes automatically when the user comes back from the all-files-access setting. */
+    override fun onResume() {
+        super.onResume()
+        val access = AllFilesAccess.hasAllFilesAccess(this)
+        if (access != lastResumeAccess) {
+            lastResumeAccess = access
+            allFilesAccess = access
+            if (access && mode == Mode.CATEGORY && category == "download" && fsStack.isEmpty()) {
+                fsStack.addLast(LocalFiles.downloadDirectory())
+            }
+            refresh()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -267,8 +315,12 @@ class FilesActivity : AppCompatActivity() {
             mode == Mode.BROWSE && stack.size > 1 -> {
                 stack.removeLast(); selected.clear(); refresh(); true
             }
+            mode == Mode.CATEGORY && fsStack.isNotEmpty() &&
+                !(category == "download" && fsStack.size == 1) -> {
+                fsStack.removeLast(); selected.clear(); refresh(); true
+            }
             mode != Mode.HOME -> {
-                mode = Mode.HOME; selected.clear(); refresh(); true
+                mode = Mode.HOME; selected.clear(); fsStack.clear(); refresh(); true
             }
             else -> false
         }
@@ -289,16 +341,23 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun onEntryClick(entry: Entry) {
-        when {
-            selected.isNotEmpty() -> toggleSelected(entry)
-            entry.isDirectory && mode != Mode.TRASH -> {
+        if (selected.isNotEmpty()) {
+            toggleSelected(entry)
+            return
+        }
+        if (entry.isDirectory && mode != Mode.TRASH) {
+            val localDir = fileOf(entry)
+            if (localDir != null && mode == Mode.CATEGORY) {
+                fsStack.addLast(localDir)
+                refresh()
+            } else if (localDir == null) {
                 if (stack.isEmpty() || stack.last() != entry.uri) stack.addLast(entry.uri)
                 mode = Mode.BROWSE
                 refresh()
             }
-            mode == Mode.ZIP -> showActions(listOf(entry))
-            else -> openFile(entry)
+            return
         }
+        if (mode == Mode.ZIP) showActions(listOf(entry)) else openFile(entry)
     }
 
     private fun currentDir(): DocumentFile? = stack.lastOrNull()?.let { docFrom(it) }
@@ -323,10 +382,22 @@ class FilesActivity : AppCompatActivity() {
         category = cat
         mode = Mode.CATEGORY
         selected.clear()
-        val needed = mediaPermissions(cat).filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        fsStack.clear()
+        allFilesAccess = AllFilesAccess.hasAllFilesAccess(this)
+        if (allFilesAccess && cat == "download") {
+            fsStack.addLast(LocalFiles.downloadDirectory())
         }
-        if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+        // On Android 11+ READ_MEDIA_* never reveals non-media documents, so Download /
+        // Documents / recent rely on "all files access" (the inline banner) instead of
+        // prompting for media permissions that would not help.
+        val localScanCategory = Build.VERSION.SDK_INT >= 30 &&
+            (allFilesAccess || cat == "document" || cat == "download" || cat == "recent")
+        if (!localScanCategory) {
+            val needed = mediaPermissions(cat).filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+        }
         refresh()
     }
 
@@ -345,10 +416,12 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
+        allFilesAccess = AllFilesAccess.hasAllFilesAccess(this)
         binding.btnPaste.visibility =
             if (clipboard.isNotEmpty() && mode == Mode.BROWSE) View.VISIBLE else View.GONE
         binding.panelHome.visibility = if (mode == Mode.HOME) View.VISIBLE else View.GONE
         if (mode == Mode.HOME) renderStorage()
+        renderAccessBanner()
         binding.progressFiles.visibility = View.VISIBLE
         val currentMode = mode
         lifecycleScope.launch {
@@ -363,27 +436,46 @@ class FilesActivity : AppCompatActivity() {
                 entries = loaded
             }
             binding.txtFilesPath.text = titleForMode()
+            renderBreadcrumbs()
             selected.retainAll(entries.map { it.uri }.toSet())
             applyFilter()
             renderSelection()
         }
     }
 
+    /** Shows the calm inline "all files access" card only where it unblocks missing files. */
+    private fun renderAccessBanner() {
+        val show = Build.VERSION.SDK_INT >= 30 && !allFilesAccess &&
+            (when (mode) {
+                Mode.HOME -> true
+                Mode.CATEGORY ->
+                    category == "document" || category == "download" || category == "recent"
+                else -> false
+            })
+        binding.cardAllFilesAccess.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun categoryLabel(cat: String): String = getString(
+        when (cat) {
+            "image" -> R.string.files_cat_image
+            "video" -> R.string.files_cat_video
+            "audio" -> R.string.files_cat_audio
+            "document" -> R.string.files_cat_document
+            "download" -> R.string.files_cat_download
+            else -> R.string.files_cat_recent
+        }
+    )
+
     private fun titleForMode(): String = when (mode) {
         Mode.HOME -> getString(R.string.files_title)
         Mode.BROWSE, Mode.SEARCH ->
             stack.mapNotNull { docFrom(it)?.name }.joinToString(" / ")
                 .ifEmpty { getString(R.string.files_title) }
-        Mode.CATEGORY -> getString(
-            when (category) {
-                "image" -> R.string.files_cat_image
-                "video" -> R.string.files_cat_video
-                "audio" -> R.string.files_cat_audio
-                "document" -> R.string.files_cat_document
-                "download" -> R.string.files_cat_download
-                else -> R.string.files_cat_recent
-            }
-        )
+        Mode.CATEGORY -> when {
+            fsStack.isEmpty() -> categoryLabel(category)
+            category == "download" && fsStack.size == 1 -> categoryLabel(category)
+            else -> fsStack.last().name
+        }
         Mode.FAVORITES -> getString(R.string.files_favorites)
         Mode.RECENT -> getString(R.string.files_cat_recent)
         Mode.TRASH -> getString(R.string.files_trash)
@@ -397,14 +489,54 @@ class FilesActivity : AppCompatActivity() {
                 val dir = currentDir() ?: return emptyList()
                 dir.listFiles().map { entryOf(it) }
             }
-            Mode.CATEGORY -> mediaStoreEntries(category)
+            Mode.CATEGORY -> categoryEntries()
             Mode.FAVORITES -> favoriteEntries()
             Mode.TRASH -> trashEntries()
             Mode.SEARCH -> recursiveSearchEntries()
             Mode.ZIP -> zipEntries()
         }
         val filtered = raw.filter { showHidden || !FileNames.isHiddenName(it.name) }
+        if (forMode == Mode.CATEGORY && category == "recent") {
+            return filtered.sortedByDescending { it.modified }
+        }
         return sortEntries(filtered)
+    }
+
+    /**
+     * Category loader: with "all files access" on Android 11+ the Download /
+     * Documents / recent categories read the real filesystem so non-media
+     * files (PDF, HWP, DOCX, ZIP, APK…) that MediaStore never exposes appear.
+     */
+    private fun categoryEntries(): List<Entry> = when {
+        fsStack.isNotEmpty() -> fsDirEntries(fsStack.last())
+        category == "download" && allFilesAccess -> fsDirEntries(LocalFiles.downloadDirectory())
+        category == "document" && allFilesAccess -> fsDocumentEntries()
+        category == "recent" && allFilesAccess -> fsRecentEntries()
+        else -> mediaStoreEntries(category)
+    }
+
+    private fun fsDirEntries(dir: File): List<Entry> {
+        val files = runCatching { dir.listFiles() }.getOrNull() ?: return emptyList()
+        return files.map { entryOfFile(it) }
+    }
+
+    private fun fsDocumentEntries(): List<Entry> =
+        LocalFiles.scanDocuments(showHidden, FileScanRules.MAX_DEPTH, FileScanRules.MAX_FILES)
+            .map { entryOfLocal(it) }
+
+    private fun fsRecentEntries(): List<Entry> {
+        val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
+        val local = runCatching {
+            LocalFiles.scanRecent(showHidden, cutoff, FileScanRules.MAX_FILES, 3)
+        }.getOrNull().orEmpty().map { entryOfLocal(it) }
+        val media = runCatching { mediaStoreEntries("recent") }.getOrNull().orEmpty()
+        val seen = HashSet<String>()
+        val out = ArrayList<Entry>()
+        for (entry in (media + local).sortedByDescending { it.modified }) {
+            if (seen.add("${entry.name}|${entry.size}")) out.add(entry)
+            if (out.size >= RECENT_LIMIT) break
+        }
+        return out
     }
 
     private fun sortEntries(list: List<Entry>): List<Entry> {
@@ -418,6 +550,52 @@ class FilesActivity : AppCompatActivity() {
             used[info] = idx + 1
             group.getOrNull(idx)
         }
+    }
+
+    // ---- Raw filesystem entries (all-files access) ----
+
+    private fun fileOf(entry: Entry): File? =
+        entry.file ?: entry.uri.takeIf { it.scheme == "file" }?.path?.let { File(it) }
+
+    /** A content:// URI other apps can read even for raw filesystem rows (API 24+ safe). */
+    private fun shareUri(entry: Entry): Uri {
+        val local = fileOf(entry) ?: return entry.uri
+        return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", local) }
+            .getOrElse { entry.uri }
+    }
+
+    private fun mimeFromName(name: String): String? =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileNames.extensionOf(name))
+
+    private fun entryOfFile(file: File): Entry = Entry(
+        uri = Uri.fromFile(file),
+        name = file.name,
+        isDirectory = file.isDirectory,
+        size = if (file.isDirectory) 0L else file.length(),
+        modified = file.lastModified(),
+        mime = if (file.isDirectory) null else mimeFromName(file.name),
+        path = file.absolutePath,
+        file = file
+    )
+
+    private fun entryOfLocal(item: LocalFileItem): Entry = entryOfFile(File(item.path))
+
+    private fun openEntryInput(entry: Entry): InputStream? {
+        val local = fileOf(entry)
+        if (local != null) return runCatching { local.inputStream() }.getOrNull()
+        return contentResolver.openInputStream(entry.uri)
+    }
+
+    private fun decodeFileBitmap(file: File, maxSize: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxSize &&
+            bounds.outHeight / (sample * 2) >= maxSize
+        ) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
     }
 
     private fun mediaStoreEntries(cat: String): List<Entry> {
@@ -511,7 +689,7 @@ class FilesActivity : AppCompatActivity() {
     private fun zipEntries(): List<Entry> {
         val source = zipSource ?: return emptyList()
         val out = mutableListOf<Entry>()
-        val input = contentResolver.openInputStream(source.uri) ?: return emptyList()
+        val input = openEntryInput(source) ?: return emptyList()
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -617,6 +795,160 @@ class FilesActivity : AppCompatActivity() {
         binding.barSelection.visibility = if (count > 0) View.VISIBLE else View.GONE
         binding.txtSelection.visibility = if (count > 0) View.VISIBLE else View.GONE
         binding.txtSelection.text = getString(R.string.files_selected_count, count)
+        val fabAllowed = mode == Mode.HOME || mode == Mode.BROWSE ||
+            mode == Mode.CATEGORY || mode == Mode.SEARCH
+        binding.btnFilesFab.visibility = if (count == 0 && fabAllowed) View.VISIBLE else View.GONE
+    }
+
+    // ---- Breadcrumb chips & floating action menu ----
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildCrumbs(): List<Crumb> {
+        val home = Crumb(
+            getString(R.string.files_breadcrumb_home),
+            {
+                mode = Mode.HOME
+                fsStack.clear()
+                selected.clear()
+                refresh()
+            }
+        )
+        val crumbs = mutableListOf(home)
+        when (mode) {
+            Mode.CATEGORY -> {
+                val rootInStack = category == "download" && fsStack.isNotEmpty()
+                val atCategoryRoot = fsStack.isEmpty() || (rootInStack && fsStack.size == 1)
+                var categoryClick: (() -> Unit)? = null
+                if (!atCategoryRoot) {
+                    categoryClick = {
+                        val keep = if (rootInStack) 1 else 0
+                        while (fsStack.size > keep) fsStack.removeLast()
+                        selected.clear()
+                        refresh()
+                    }
+                }
+                crumbs += Crumb(categoryLabel(category), categoryClick)
+                val start = if (rootInStack) 1 else 0
+                for (i in start until fsStack.size) {
+                    val targetSize = i + 1
+                    val isLast = targetSize == fsStack.size
+                    var folderClick: (() -> Unit)? = null
+                    if (!isLast) {
+                        folderClick = {
+                            while (fsStack.size > targetSize) fsStack.removeLast()
+                            selected.clear()
+                            refresh()
+                        }
+                    }
+                    crumbs += Crumb(fsStack[i].name, folderClick)
+                }
+            }
+            Mode.BROWSE, Mode.SEARCH -> {
+                val names = stack.map { uri ->
+                    docFrom(uri)?.name ?: getString(R.string.files_folder_meta)
+                }
+                names.forEachIndexed { index, name ->
+                    val targetSize = index + 1
+                    val isLast = targetSize == names.size
+                    var folderClick: (() -> Unit)? = null
+                    if (!isLast) {
+                        folderClick = {
+                            while (stack.size > targetSize) stack.removeLast()
+                            selected.clear()
+                            refresh()
+                        }
+                    }
+                    crumbs += Crumb(name, folderClick)
+                }
+            }
+            else -> return emptyList()
+        }
+        return crumbs
+    }
+
+    private fun renderBreadcrumbs() {
+        val crumbs = buildCrumbs()
+        binding.breadcrumbChips.removeAllViews()
+        binding.scrollBreadcrumbs.visibility = if (crumbs.isEmpty()) View.GONE else View.VISIBLE
+        if (crumbs.isEmpty()) return
+        crumbs.forEachIndexed { index, crumb ->
+            if (index > 0) {
+                val sep = TextView(this).apply {
+                    text = getString(R.string.files_breadcrumb_sep)
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(this@FilesActivity, R.color.ws_text_muted))
+                    setPadding(dp(3), 0, dp(3), 0)
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                binding.breadcrumbChips.addView(
+                    sep,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { gravity = Gravity.CENTER_VERTICAL }
+                )
+            }
+            val active = crumb.onClick == null
+            val chip = TextView(this).apply {
+                text = crumb.label
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@FilesActivity,
+                        if (active) R.color.ws_accent else R.color.ws_text_secondary
+                    )
+                )
+                setBackgroundResource(
+                    if (active) R.drawable.bg_crumb_chip_active else R.drawable.bg_crumb_chip
+                )
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                isClickable = !active
+                isFocusable = !active
+                crumb.onClick?.let { click -> setOnClickListener { click() } }
+            }
+            binding.breadcrumbChips.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_VERTICAL }
+            )
+        }
+        binding.scrollBreadcrumbs.post { binding.scrollBreadcrumbs.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun showFabMenu() {
+        val labels = arrayOf(
+            getString(R.string.files_new_folder),
+            getString(R.string.files_menu_pick_folder),
+            getString(R.string.files_action_send)
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_menu_title)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> promptNewFolder()
+                    1 -> rootPicker.launch(rootUri)
+                    2 -> startActivity(Intent(this, MainActivity::class.java))
+                }
+            }
+            .show()
+    }
+
+    /** Folder where a raw-filesystem "new folder" lands, or null when the SAF root is used. */
+    private fun fsCurrentDir(): File? {
+        if (mode != Mode.CATEGORY || !allFilesAccess) return null
+        if (fsStack.isNotEmpty()) return fsStack.last()
+        return when (category) {
+            "download" -> LocalFiles.downloadDirectory()
+            "document" -> LocalFiles.documentsDirectory()
+            "recent" -> LocalFiles.downloadDirectory()
+            else -> null
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -800,6 +1132,11 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun loadThumbnail(entry: Entry): Bitmap? {
+        val local = fileOf(entry)
+        if (local != null) {
+            if (FileNames.categoryOf(entry.name, entry.mime) != "image") return null
+            return decodeFileBitmap(local, 192)
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             runCatching {
                 return contentResolver.loadThumbnail(entry.uri, Size(192, 192), null)
@@ -1012,7 +1349,7 @@ class FilesActivity : AppCompatActivity() {
     private fun openFile(entry: Entry) {
         recordRecent(entry)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(entry.uri, mimeOf(entry))
+            setDataAndType(shareUri(entry), mimeOf(entry))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(intent) }
@@ -1022,7 +1359,7 @@ class FilesActivity : AppCompatActivity() {
     private fun openWith(entry: Entry) {
         recordRecent(entry)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(entry.uri, mimeOf(entry))
+            setDataAndType(shareUri(entry), mimeOf(entry))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
@@ -1046,7 +1383,10 @@ class FilesActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     val bitmap = withContext(Dispatchers.IO) {
                         runCatching {
-                            if (Build.VERSION.SDK_INT >= 29) {
+                            val local = fileOf(entry)
+                            if (local != null) {
+                                decodeFileBitmap(local, 1024)
+                            } else if (Build.VERSION.SDK_INT >= 29) {
                                 contentResolver.loadThumbnail(entry.uri, Size(1024, 1024), null)
                             } else {
                                 contentResolver.openInputStream(entry.uri)?.use {
@@ -1063,7 +1403,7 @@ class FilesActivity : AppCompatActivity() {
                     lifecycleScope.launch {
                         val text = withContext(Dispatchers.IO) {
                             runCatching {
-                                contentResolver.openInputStream(entry.uri)?.use { input ->
+                                openEntryInput(entry)?.use { input ->
                                     val buffer = ByteArray(64 * 1024)
                                     val read = input.read(buffer)
                                     if (read <= 0) "" else String(buffer, 0, read, Charsets.UTF_8)
@@ -1093,7 +1433,7 @@ class FilesActivity : AppCompatActivity() {
         val intent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_SEND_MULTIPLE
             type = "*/*"
-            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { it.uri }))
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { shareUri(it) }))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(intent)
@@ -1108,12 +1448,12 @@ class FilesActivity : AppCompatActivity() {
         val intent = if (files.size == 1) {
             Intent(Intent.ACTION_SEND).apply {
                 type = mimeOf(files[0])
-                putExtra(Intent.EXTRA_STREAM, files[0].uri)
+                putExtra(Intent.EXTRA_STREAM, shareUri(files[0]))
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "*/*"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { it.uri }))
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { shareUri(it) }))
             }
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1170,10 +1510,14 @@ class FilesActivity : AppCompatActivity() {
         runWork {
             var ok = 0
             for (entry in sources) {
-                val src = docFrom(entry.uri) ?: continue
-                if (copyInto(src, dest, policy)) {
+                val copied = runCatching {
+                    val local = fileOf(entry)
+                    if (local != null) copyLocalInto(local, dest, entry.name, policy)
+                    else docFrom(entry.uri)?.let { copyInto(it, dest, policy) } == true
+                }.getOrDefault(false)
+                if (copied) {
                     ok++
-                    if (cut) deleteRecursive(src)
+                    if (cut) deleteEntry(entry)
                 }
             }
             ok
@@ -1231,11 +1575,66 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun renameEntry(entry: Entry, newName: String): Boolean = runCatching {
-        val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
-        renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
+        val local = fileOf(entry)
+        if (local != null) {
+            val target = File(local.parentFile, newName)
+            if (target.exists()) false else local.renameTo(target)
+        } else {
+            val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
+            renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
+        }
     }.getOrDefault(false)
 
+    private fun deleteEntry(entry: Entry): Boolean {
+        val local = fileOf(entry)
+        if (local != null) return runCatching { local.deleteRecursively() }.getOrDefault(false)
+        return docFrom(entry.uri)?.let { deleteRecursive(it) } == true
+    }
+
+    private fun copyLocalToFile(source: File, target: File): Boolean {
+        return if (source.isDirectory) {
+            target.mkdirs()
+            source.listFiles()?.all { child -> copyLocalToFile(child, File(target, child.name)) } ?: true
+        } else {
+            runCatching {
+                source.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /** Copies a raw filesystem file/folder into a SAF [destDir] (clipboard paste target). */
+    private fun copyLocalInto(
+        src: File,
+        destDir: DocumentFile,
+        displayName: String,
+        policy: ConflictPolicy
+    ): Boolean {
+        val name = resolveConflictName(existingNames(destDir), displayName, policy) ?: return false
+        if (policy == ConflictPolicy.OVERWRITE) {
+            destDir.findFile(name)?.let { deleteRecursive(it) }
+        }
+        return if (src.isDirectory) {
+            val newDir = destDir.createDirectory(name) ?: return false
+            src.listFiles()?.all { child -> copyLocalInto(child, newDir, child.name, policy) } ?: true
+        } else {
+            val newFile = destDir.createFile(
+                mimeFromName(src.name) ?: "application/octet-stream", name
+            ) ?: return false
+            val output = contentResolver.openOutputStream(newFile.uri) ?: return false
+            runCatching {
+                src.inputStream().use { input -> output.use { out -> input.copyTo(out) } }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     private fun promptNewFolder() {
+        val fsDir = fsCurrentDir()
+        if (fsDir != null) {
+            promptNewLocalFolder(fsDir)
+            return
+        }
         val dest = currentDir()
         if (dest == null || mode != Mode.BROWSE) {
             if (rootUri == null) rootPicker.launch(null)
@@ -1264,6 +1663,26 @@ class FilesActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun promptNewLocalFolder(parent: File) {
+        val input = EditText(this).apply {
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_new_folder_title)
+            .setView(input)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                val raw = FileNames.sanitizeNewName(input.text.toString())
+                if (raw.isEmpty()) return@setPositiveButton
+                runWork {
+                    val existing = parent.listFiles()?.map { it.name }.orEmpty()
+                    val name = FileNames.uniqueName(existing, raw)
+                    if (File(parent, name).mkdirs()) 1 else 0
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
     private fun confirmDelete(docs: List<Entry>) {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.files_delete_title)
@@ -1278,7 +1697,7 @@ class FilesActivity : AppCompatActivity() {
                         val done = if (mode == Mode.TRASH && entry.trashId != null) {
                             deleteTrashItem(entry.trashId)
                         } else {
-                            docFrom(entry.uri)?.let { deleteRecursive(it) } == true
+                            deleteEntry(entry)
                         }
                         if (done) ok++
                     }
@@ -1313,18 +1732,34 @@ class FilesActivity : AppCompatActivity() {
             var files = 0
             var folders = 0
             var bytes = 0L
-            fun walk(doc: DocumentFile) {
-                for (child in doc.listFiles()) {
-                    if (child.isDirectory) {
-                        folders++
-                        walk(child)
-                    } else {
-                        files++
-                        bytes += child.length().coerceAtLeast(0)
+            val local = fileOf(entry)
+            if (local != null) {
+                fun walkLocal(dir: File) {
+                    dir.listFiles()?.forEach { child ->
+                        if (child.isDirectory) {
+                            folders++
+                            walkLocal(child)
+                        } else {
+                            files++
+                            bytes += child.length().coerceAtLeast(0)
+                        }
                     }
                 }
+                walkLocal(local)
+            } else {
+                fun walk(doc: DocumentFile) {
+                    for (child in doc.listFiles()) {
+                        if (child.isDirectory) {
+                            folders++
+                            walk(child)
+                        } else {
+                            files++
+                            bytes += child.length().coerceAtLeast(0)
+                        }
+                    }
+                }
+                docFrom(entry.uri)?.let { walk(it) }
             }
-            docFrom(entry.uri)?.let { walk(it) }
             withContext(Dispatchers.Main) {
                 MaterialAlertDialogBuilder(this@FilesActivity)
                     .setTitle(R.string.files_action_folder_size)
@@ -1406,7 +1841,7 @@ class FilesActivity : AppCompatActivity() {
                 FileNames.baseNameOf(entry.name).ifEmpty { "archive" }
             )
             val folder = dest.createDirectory(folderName) ?: return@runWork 0
-            extractZipInto(entry.uri, folder, onlyEntry = null)
+            extractZipInto(entry, folder, onlyEntry = null)
         }
     }
 
@@ -1417,14 +1852,14 @@ class FilesActivity : AppCompatActivity() {
             toast(getString(R.string.files_failed, "풀 폴더를 먼저 선택해 주세요"))
             return
         }
-        runWork { extractZipInto(source.uri, dest, onlyEntry = entry.zipEntry) }
+        runWork { extractZipInto(source, dest, onlyEntry = entry.zipEntry) }
     }
 
-    private fun extractZipInto(source: Uri, folder: DocumentFile, onlyEntry: String?): Int {
+    private fun extractZipInto(source: Entry, folder: DocumentFile, onlyEntry: String?): Int {
         var count = 0
         var entriesSeen = 0
         var totalBytes = 0L
-        val input = contentResolver.openInputStream(source) ?: return 0
+        val input = openEntryInput(source) ?: return 0
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val zipEntry = zip.nextEntry ?: break
@@ -1579,9 +2014,11 @@ class FilesActivity : AppCompatActivity() {
                 val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
                 val target = File(trashDir(), id)
                 val copied = runCatching {
-                    docFrom(entry.uri)?.let { copyDocToFile(it, target) } == true
+                    val local = fileOf(entry)
+                    if (local != null) copyLocalToFile(local, target)
+                    else docFrom(entry.uri)?.let { copyDocToFile(it, target) } == true
                 }.getOrDefault(false)
-                if (copied && docFrom(entry.uri)?.let { deleteRecursive(it) } == true) {
+                if (copied && deleteEntry(entry)) {
                     array.put(
                         JSONObject()
                             .put("id", id)
@@ -1751,6 +2188,8 @@ class FilesActivity : AppCompatActivity() {
     companion object {
         private const val MAX_ZIP_ENTRIES = 10_000
         private const val MAX_ZIP_TOTAL_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB
+        private const val RECENT_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+        private const val RECENT_LIMIT = 300
         private const val PREFS = "waveshare_files"
         private const val KEY_ROOT = "files_root_uri"
         private const val KEY_SORT = "files_sort"
@@ -1767,6 +2206,7 @@ class FilesActivity : AppCompatActivity() {
         private const val STATE_QUERY = "state_query"
         private const val STATE_MODE = "state_mode"
         private const val STATE_CATEGORY = "state_category"
+        private const val STATE_FS_STACK = "state_fs_stack"
 
         /** Opened from the home category tiles. */
         const val EXTRA_CATEGORY = "extra_category"

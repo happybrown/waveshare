@@ -5,9 +5,11 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,12 +17,16 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.webkit.MimeTypeMap
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -29,6 +35,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -37,6 +44,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.databinding.ItemPeerBinding
+import com.waveshare.app.databinding.ItemRecentFileBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
@@ -46,12 +54,16 @@ import com.waveshare.app.storage.TransferHistoryStore
 import com.waveshare.app.storage.TransferRecord
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
+import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.FileNames
+import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.NetworkUtils
+import com.waveshare.app.util.StorageBreakdown
 import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -170,6 +182,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnExit.setOnClickListener { showExitConfirmDialog() }
         binding.txtMyIp.setOnClickListener { copyMyIp() }
+        binding.btnGrantAllFiles.setOnClickListener {
+            if (!AllFilesAccess.openSettings(this)) {
+                Toast.makeText(this, R.string.all_files_settings_missing, Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnRecentAll.setOnClickListener { openFilesCategory("recent") }
 
         // File manager first: quick access + category grid open FilesActivity directly.
         binding.btnFiles.setOnClickListener {
@@ -260,7 +278,10 @@ class MainActivity : AppCompatActivity() {
                 FileNames.formatSize(available)
             )
             binding.txtStoragePercent.text = getString(R.string.main_storage_percent, pct)
-            binding.barStorageMain.progress = pct
+            binding.barStorageSegments.setFallback(
+                pct / 100f,
+                ContextCompat.getColor(this, R.color.ws_accent)
+            )
         }
     }
 
@@ -277,6 +298,7 @@ class MainActivity : AppCompatActivity() {
             binding.txtCountDocument.text = categoryCountLabel(counts["document"])
             binding.txtCountDownload.text = categoryCountLabel(counts["download"])
             binding.txtCountRecent.text = categoryCountLabel(counts["recent"])
+            renderBreakdown(counts)
         }
     }
 
@@ -302,20 +324,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun queryCategoryCounts(): Map<String, Int?> {
         val out = mutableMapOf<String, Int?>()
-        out["image"] = if (hasReadPermission("image")) {
+        // MANAGE_EXTERNAL_STORAGE also unlocks the MediaStore media collections.
+        val allAccess = AllFilesAccess.hasAllFilesAccess(this) && Build.VERSION.SDK_INT >= 30
+        out["image"] = if (allAccess || hasReadPermission("image")) {
             runCatching { countMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
         } else null
-        out["video"] = if (hasReadPermission("video")) {
+        out["video"] = if (allAccess || hasReadPermission("video")) {
             runCatching { countMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
         } else null
-        out["audio"] = if (hasReadPermission("audio")) {
+        out["audio"] = if (allAccess || hasReadPermission("audio")) {
             runCatching { countMedia(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
         } else null
 
-        val filesAllowed = hasReadPermission("document")
-        out["document"] = if (!filesAllowed) null else runCatching { countDocuments() }.getOrNull()
-        out["download"] = if (!filesAllowed) null else runCatching { countDownloads() }.getOrNull()
-        out["recent"] = if (!filesAllowed) null else runCatching { countRecent() }.getOrNull()
+        if (allAccess) {
+            // Real Download & Document counts from the filesystem (fast, capped scan)
+            // instead of a dash — includes PDF/HWP/DOCX/ZIP that MediaStore hides.
+            out["download"] = runCatching { LocalFiles.countDownloadFiles() }.getOrNull()
+            out["document"] = runCatching { LocalFiles.countDocumentFiles() }.getOrNull()
+            out["recent"] = runCatching { countRecentWithAccess() }.getOrNull()
+        } else {
+            val filesAllowed = hasReadPermission("document")
+            out["document"] = if (!filesAllowed) null else runCatching { countDocuments() }.getOrNull()
+            out["download"] = if (!filesAllowed) null else runCatching { countDownloads() }.getOrNull()
+            out["recent"] = if (!filesAllowed) null else runCatching { countRecent() }.getOrNull()
+        }
+
+        // "Other" slice for the segmented bar = all files minus the four known categories.
+        val mediaKnown = out["image"] != null && out["video"] != null && out["audio"] != null
+        val known = listOf("image", "video", "audio", "document").sumOf { out[it] ?: 0 }
+        val total = if (mediaKnown) {
+            runCatching { countMedia(MediaStore.Files.getContentUri("external"), null, null) }.getOrNull()
+        } else null
+        out["other"] = if (total != null) (total - known).coerceAtLeast(0) else null
         return out
     }
 
@@ -375,6 +415,237 @@ class MainActivity : AppCompatActivity() {
             arrayOf(cutoffSec.toString())
         )
         return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
+    }
+
+    private fun countRecentWithAccess(): Int {
+        val cutoffMs = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+        val media = countMedia(
+            MediaStore.Files.getContentUri("external"),
+            "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+            arrayOf((cutoffMs / 1000L).toString())
+        )
+        val local = LocalFiles.countRecentFiles(cutoffMs)
+        return maxOf(media, local)
+    }
+
+    // ---- Wave 3: segmented breakdown, all-files banner, recent file preview ----
+
+    private fun renderAllFilesBanner() {
+        val show = Build.VERSION.SDK_INT >= 30 && !AllFilesAccess.hasAllFilesAccess(this)
+        binding.cardAllFilesAccess.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun renderBreakdown(counts: Map<String, Int?>) {
+        val segments = StorageBreakdown.segments(
+            counts["image"], counts["video"], counts["audio"], counts["document"], counts["other"]
+        )
+        if (segments.isEmpty()) {
+            binding.barStorageSegments.setSegments(emptyList())
+            binding.txtBreakdownLegend.visibility = View.GONE
+            return
+        }
+        binding.barStorageSegments.setSegments(
+            segments.map { segment ->
+                SegmentedStorageBar.Segment(breakdownColor(segment.key), segment.fraction)
+            }
+        )
+        val legend = SpannableStringBuilder()
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) legend.append("   ")
+            val dotStart = legend.length
+            legend.append("●")
+            legend.setSpan(
+                ForegroundColorSpan(breakdownColor(segment.key)),
+                dotStart,
+                legend.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            legend.append(" ")
+            legend.append(breakdownLabel(segment.key))
+            legend.append(" ")
+            legend.append(segment.count.toString())
+        }
+        binding.txtBreakdownLegend.text = legend
+        binding.txtBreakdownLegend.visibility = View.VISIBLE
+    }
+
+    private fun breakdownColor(key: String): Int {
+        val res = when (key) {
+            "image" -> R.color.ws_cat_image_fg
+            "video" -> R.color.ws_cat_video_fg
+            "audio" -> R.color.ws_cat_audio_fg
+            "document" -> R.color.ws_cat_doc_fg
+            else -> R.color.ws_text_muted
+        }
+        return ContextCompat.getColor(this, res)
+    }
+
+    private fun breakdownLabel(key: String): String = getString(
+        when (key) {
+            "image" -> R.string.files_cat_image
+            "video" -> R.string.files_cat_video
+            "audio" -> R.string.files_cat_audio
+            "document" -> R.string.files_cat_document
+            else -> R.string.main_breakdown_other
+        }
+    )
+
+    private data class RecentFile(
+        val name: String,
+        val size: Long,
+        val modified: Long,
+        val mime: String?,
+        val uri: Uri,
+        val file: File?
+    )
+
+    private fun refreshRecentFiles() {
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                runCatching { loadRecentFiles() }.getOrNull()
+            }.orEmpty()
+            renderRecentFiles(items)
+        }
+    }
+
+    private fun loadRecentFiles(): List<RecentFile> {
+        val candidates = ArrayList<RecentFile>()
+        runCatching {
+            val collection = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.MIME_TYPE
+            )
+            contentResolver.query(
+                collection, projection, null, null,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                while (cursor.moveToNext() && candidates.size < 30) {
+                    val name = cursor.getString(nameCol) ?: continue
+                    if (FileNames.isHiddenName(name)) continue
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    candidates.add(
+                        RecentFile(
+                            name = name,
+                            size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                            modified = if (dateCol >= 0) cursor.getLong(dateCol) * 1000 else 0L,
+                            mime = mime,
+                            uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
+                            file = null
+                        )
+                    )
+                }
+            }
+        }
+        if (AllFilesAccess.hasAllFilesAccess(this)) {
+            val local = runCatching {
+                LocalFiles.scanRecent(false, 0L, 400, 2)
+            }.getOrNull().orEmpty()
+            local.forEach { item ->
+                val file = File(item.path)
+                candidates.add(
+                    RecentFile(
+                        name = item.name,
+                        size = item.size,
+                        modified = item.modified,
+                        mime = MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(FileNames.extensionOf(item.name)),
+                        uri = Uri.fromFile(file),
+                        file = file
+                    )
+                )
+            }
+        }
+        val seen = HashSet<String>()
+        return candidates.sortedByDescending { it.modified }
+            .filter { seen.add("${it.name}|${it.size}") }
+            .take(3)
+    }
+
+    private fun renderRecentFiles(items: List<RecentFile>) {
+        binding.recentFilesList.removeAllViews()
+        binding.txtRecentFilesEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        items.forEach { item ->
+            val row = ItemRecentFileBinding.inflate(layoutInflater, binding.recentFilesList, false)
+            val category = FileNames.categoryOf(item.name, item.mime)
+            row.txtRecentIcon.text = recentIcon(category, item.name)
+            row.txtRecentIcon.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, recentBg(category)))
+            row.txtRecentIcon.setTextColor(ContextCompat.getColor(this, recentFg(category)))
+            row.txtRecentName.text = item.name
+            row.txtRecentMeta.text =
+                "${FileNames.formatSize(item.size)} · ${friendlyTime(item.modified)}"
+            row.root.contentDescription = item.name
+            row.root.setOnClickListener { openRecentFile(item) }
+            binding.recentFilesList.addView(row.root)
+        }
+    }
+
+    private fun recentIcon(category: String, name: String): String = when (category) {
+        "image" -> "🖼"
+        "video" -> "🎬"
+        "audio" -> "🎵"
+        "document" -> if (FileNames.extensionOf(name) == "pdf") "📕" else "📄"
+        "archive" -> "🗜"
+        else -> if (FileNames.extensionOf(name) == "apk") "📦" else "📄"
+    }
+
+    private fun recentBg(category: String): Int = when (category) {
+        "image" -> R.color.ws_cat_image_bg
+        "video" -> R.color.ws_cat_video_bg
+        "audio" -> R.color.ws_cat_audio_bg
+        "document" -> R.color.ws_cat_doc_bg
+        "archive" -> R.color.ws_cat_download_bg
+        else -> R.color.ws_subtle
+    }
+
+    private fun recentFg(category: String): Int = when (category) {
+        "image" -> R.color.ws_cat_image_fg
+        "video" -> R.color.ws_cat_video_fg
+        "audio" -> R.color.ws_cat_audio_fg
+        "document" -> R.color.ws_cat_doc_fg
+        "archive" -> R.color.ws_cat_download_fg
+        else -> R.color.ws_text_secondary
+    }
+
+    private fun friendlyTime(millis: Long): String {
+        if (millis <= 0) return "-"
+        val todayStart = (Calendar.getInstance().clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val dayMs = 24L * 60L * 60L * 1000L
+        return when {
+            millis >= todayStart -> SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(millis))
+            millis >= todayStart - dayMs -> getString(R.string.files_date_yesterday)
+            else -> SimpleDateFormat("M월 d일", Locale.KOREA).format(Date(millis))
+        }
+    }
+
+    private fun openRecentFile(item: RecentFile) {
+        val uri = item.file?.let { file ->
+            runCatching {
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            }.getOrNull()
+        } ?: item.uri
+        val mime = item.mime ?: contentResolver.getType(uri) ?: "*/*"
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, R.string.files_no_app, Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---- Nearby share toggle ----
@@ -744,7 +1015,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshMyIpDisplay()
         renderStorage()
+        renderAllFilesBanner()
         refreshCategoryCounts()
+        refreshRecentFiles()
         renderHistory()
     }
 

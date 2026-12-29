@@ -185,4 +185,25 @@
     <string name="files_preview_unsupported">이 파일은 여기서 미리 볼 수 없어요. 다른 앱으로 열어 주세요.</string>
     <string name="files_zip_entry_meta">압축 파일 안 항목</string>
     <string name="files_delete_choice">휴지통으로 이동하면 나중에 복원할 수 있어요.</string>
+
+    <!-- Wave 3 · 모든 파일 접근 (Android 11+) -->
+    <string name="all_files_banner_title">PDF·한글·문서·ZIP 파일까지 모두 보려면 \'모든 파일 접근\'을 켜 주세요</string>
+    <string name="all_files_banner_body">Android 11부터는 다른 앱이 저장한 문서를 보려면 이 권한이 필요해요. 설정에서 한 번만 허용하면 다운로드와 문서 폴더의 모든 파일이 보여요.</string>
+    <string name="all_files_grant">설정에서 허용</string>
+    <string name="all_files_pick_folder">폴더 직접 고르기</string>
+    <string name="all_files_settings_missing">설정 화면을 열 수 없어요. 기기 설정에서 이 앱의 \'모든 파일 접근\'을 켜 주세요.</string>
+
+    <!-- Wave 3 · 파일 관리자 내비게이션 -->
+    <string name="files_fab_cd">더 많은 작업 열기</string>
+    <string name="files_menu_title">무엇을 할까요?</string>
+    <string name="files_menu_pick_folder">폴더 직접 열기</string>
+    <string name="files_breadcrumb_home">내 저장소</string>
+    <string name="files_breadcrumb_sep">›</string>
+
+    <!-- Wave 3 · 홈 인사이트 -->
+    <string name="main_storage_breakdown_cd">카테고리별 파일 비율</string>
+    <string name="main_breakdown_other">기타</string>
+    <string name="main_recent_files_title">최근 파일</string>
+    <string name="main_recent_files_all">전체 보기 ›</string>
+    <string name="main_recent_files_empty">최근에 추가된 파일이 여기에 모여요</string>
 </resources>
