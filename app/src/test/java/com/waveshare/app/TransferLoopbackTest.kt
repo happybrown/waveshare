@@ -20,7 +20,7 @@ class TransferLoopbackTest {
     @Test
     fun encryptedLoopbackTransferCommitsVerifiedFile() {
         val tempDir = Files.createTempDirectory("waveshare-test-").toFile()
-        val payload = ByteArray(150_000) { i -> ((i * 31) and 0xFF).toByte() } // multi-chunk
+        val payload = ByteArray(150_000) { i -> ((i * 31) and 0xFF).toByte() }
         val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
         val meta = FileItemMeta(name = "sample_ep01.mp3", size = payload.size.toLong(), sha256 = sha)
 
@@ -37,12 +37,16 @@ class TransferLoopbackTest {
                 TransferProtocol.handleIncomingConnection(
                     socket = client,
                     receiverName = "Tab A6",
-                    targetDir = tempDir,
+                    stagingDir = tempDir,
                     onPairRequest = { req ->
                         receiverSas.set(req.sasCode)
                         true
                     },
-                    onFileCommitted = { f -> committed.set(f) }
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        committed.set(dest)
+                    }
                 )
             }
         }
@@ -70,6 +74,92 @@ class TransferLoopbackTest {
     }
 
     @Test
+    fun resumeFromShaScopedPartFileCompletesIdenticalBytes() {
+        val tempDir = Files.createTempDirectory("waveshare-resume-").toFile()
+        val payload = ByteArray(100_000) { i -> ((i * 17 + 3) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "episode.mp3", size = payload.size.toLong(), sha256 = sha)
+
+        // Pre-populate first 40,000 bytes in the SHA-scoped .part file.
+        val partFile = File(tempDir, TransferProtocol.partFileName(meta.name, sha))
+        partFile.writeBytes(payload.copyOfRange(0, 40_000))
+
+        // Different-content same-name .part file must NOT collide.
+        val otherPart = File(tempDir, TransferProtocol.partFileName(meta.name, "deadbeef00001111"))
+        otherPart.writeBytes("corrupt-old".toByteArray())
+
+        val committed = AtomicReference<File?>(null)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        committed.set(dest)
+                    }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            chunkBytes = 16 * 1024
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get())
+        assertArrayEquals(payload, committed.get()!!.readBytes())
+        assertTrue(otherPart.exists()) // untouched
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun tamperedSha256RejectsAndDeletesCorruptPart() {
+        val tempDir = Files.createTempDirectory("waveshare-tamper-").toFile()
+        val payload = ByteArray(20_000) { i -> (i and 0xFF).toByte() }
+        val wrongSha = "0".repeat(64)
+        val meta = FileItemMeta(name = "bad.bin", size = payload.size.toLong(), sha256 = wrongSha)
+
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+
+        assertFalse(sentOk)
+        assertFalse(recvFuture.get())
+        assertFalse(File(tempDir, TransferProtocol.partFileName(meta.name, wrongSha)).exists())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
     fun rejectedPairingStopsTransferCleanly() {
         val tempDir = Files.createTempDirectory("waveshare-reject-").toFile()
         val payload = "secret".toByteArray()
@@ -88,8 +178,8 @@ class TransferLoopbackTest {
                 TransferProtocol.handleIncomingConnection(
                     socket = ss.accept(),
                     receiverName = "Tab A6",
-                    targetDir = tempDir,
-                    onPairRequest = { false } // user rejects
+                    stagingDir = tempDir,
+                    onPairRequest = { false }
                 )
             }
         }
@@ -105,5 +195,10 @@ class TransferLoopbackTest {
         assertFalse(recvFuture.get())
         exec.shutdownNow()
         tempDir.deleteRecursively()
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun decodeB64RejectsInvalidChars() {
+        TransferProtocol.decodeB64("!!!!")
     }
 }

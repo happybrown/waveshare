@@ -48,15 +48,17 @@ data class TransferProgress(
 
 /**
  * Full M2 encrypted TCP transfer protocol:
- * HELLO(ECDH P-256 + salt) -> AES-256-GCM session -> PAIR_REQ/ACCEPT(6-digit SAS)
- * -> FILE_META -> FILE_READY(resume offset) -> FILE_CHUNK stream -> SHA-256 -> FILE_ACK
+ * HELLO(ECDH P-256 + salt) -> AES-256-GCM directional session -> PAIR_REQ/ACCEPT(6-digit SAS)
+ * -> FILE_META (cross-checked against PAIR_REQ) -> FILE_READY(sha256-scoped resume offset)
+ * -> FILE_CHUNK stream (capped to declared size) -> SHA-256 verify -> atomic commit -> FILE_ACK
  */
 object TransferProtocol {
 
-    // Pure-Kotlin RFC 4648 Base64: safe on Android API 22 (Galaxy Tab A6 7.0) AND JVM unit tests.
     private const val B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    private const val MAX_FILE_COUNT = 1000
+    private const val MAX_FILE_BYTES = 20L * 1024 * 1024 * 1024 // 20 GB safety cap
 
-    private fun encodeB64(bytes: ByteArray): String {
+    internal fun encodeB64(bytes: ByteArray): String {
         val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
         var i = 0
         while (i < bytes.size) {
@@ -72,22 +74,51 @@ object TransferProtocol {
         return sb.toString()
     }
 
-    private fun decodeB64(s: String): ByteArray {
+    internal fun decodeB64(s: String): ByteArray {
         val clean = s.filterNot { it == '\n' || it == '\r' || it == ' ' }
-        val out = ByteArray((clean.length * 3) / 4)
+        require(clean.length % 4 == 0) { "Invalid Base64 length: ${clean.length}" }
+        if (clean.isEmpty()) return ByteArray(0)
+
+        val out = ByteArray((clean.length / 4) * 3)
         var outLen = 0
         var i = 0
-        while (i + 3 < clean.length) {
-            val c0 = B64_CHARS.indexOf(clean[i])
-            val c1 = B64_CHARS.indexOf(clean[i + 1])
-            val c2 = if (clean[i + 2] == '=') -1 else B64_CHARS.indexOf(clean[i + 2])
-            val c3 = if (clean[i + 3] == '=') -1 else B64_CHARS.indexOf(clean[i + 3])
+        while (i < clean.length) {
+            val ch0 = clean[i]
+            val ch1 = clean[i + 1]
+            val ch2 = clean[i + 2]
+            val ch3 = clean[i + 3]
+
+            val c0 = B64_CHARS.indexOf(ch0)
+            val c1 = B64_CHARS.indexOf(ch1)
+            require(c0 >= 0 && c1 >= 0) { "Invalid Base64 character at index $i" }
+
+            val isPad2 = ch2 == '='
+            val isPad3 = ch3 == '='
+            if (isPad2 && !isPad3) throw IllegalArgumentException("Invalid Base64 padding at index $i")
+            if ((isPad2 || isPad3) && i + 4 < clean.length) {
+                throw IllegalArgumentException("Padding only allowed in final Base64 block")
+            }
+
+            val c2 = if (isPad2) 0 else B64_CHARS.indexOf(ch2)
+            val c3 = if (isPad3) 0 else B64_CHARS.indexOf(ch3)
+            require(c2 >= 0 && c3 >= 0) { "Invalid Base64 character at index $i" }
+
             out[outLen++] = ((c0 shl 2) or (c1 ushr 4)).toByte()
-            if (c2 >= 0) out[outLen++] = (((c1 and 0x0F) shl 4) or (c2 ushr 2)).toByte()
-            if (c3 >= 0) out[outLen++] = (((c2 and 0x03) shl 6) or c3).toByte()
+            if (!isPad2) out[outLen++] = (((c1 and 0x0F) shl 4) or (c2 ushr 2)).toByte()
+            if (!isPad3) out[outLen++] = (((c2 and 0x03) shl 6) or c3).toByte()
             i += 4
         }
         return out.copyOf(outLen)
+    }
+
+    /**
+     * Scopes `.part` filename by the first 12 hex chars of SHA-256 so two different files
+     * with the same name never corrupt each other during resume.
+     */
+    internal fun partFileName(safeName: String, expectedSha256: String): String {
+        val tag = expectedSha256.lowercase().filter { it in '0'..'9' || it in 'a'..'f' }.take(12)
+            .ifEmpty { "nosha" }
+        return ".$safeName.$tag.part"
     }
 
     fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String {
@@ -122,9 +153,6 @@ object TransferProtocol {
         return wire.type to plain
     }
 
-    /**
-     * Sender side: connects to receiver, completes ECDH + SAS pairing, streams all files.
-     */
     fun sendFiles(
         host: String,
         port: Int,
@@ -135,6 +163,7 @@ object TransferProtocol {
         onSasReady: (String) -> Unit = {},
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
+        require(files.isNotEmpty()) { "No files to send" }
         val socket = Socket()
         socket.tcpNoDelay = true
         socket.keepAlive = true
@@ -173,6 +202,7 @@ object TransferProtocol {
                 val filesArr = JSONArray()
                 var grandTotal = 0L
                 files.forEach { (meta, _) ->
+                    require(meta.size in 0..MAX_FILE_BYTES) { "Invalid file size: ${meta.size}" }
                     grandTotal += meta.size
                     filesArr.put(JSONObject().apply {
                         put("name", meta.name)
@@ -194,7 +224,7 @@ object TransferProtocol {
                     return false
                 }
 
-                // 3. Stream each file with resume offset
+                // 3. Stream each file with resume offset accurately reflected in progress
                 var totalSent = 0L
                 val startedAt = System.currentTimeMillis()
                 for ((meta, openStream) in files) {
@@ -207,25 +237,30 @@ object TransferProtocol {
 
                     val (readyType, readyBytes) = readEncrypted(input, cipher)
                     require(readyType == FrameCodec.TYPE_FILE_READY) { "Expected FILE_READY" }
-                    val startOffset = JSONObject(String(readyBytes, Charsets.UTF_8)).optLong("offset", 0L)
+                    val startOffset = JSONObject(String(readyBytes, Charsets.UTF_8))
+                        .optLong("offset", 0L)
+                        .coerceIn(0L, meta.size)
 
+                    totalSent += startOffset
                     openStream().use { fis ->
                         if (startOffset > 0) {
                             var remaining = startOffset
                             while (remaining > 0) {
                                 val skipped = fis.skip(remaining)
-                                if (skipped <= 0) break
-                                remaining -= skipped
+                                if (skipped <= 0) {
+                                    if (fis.read() < 0) break
+                                    remaining--
+                                } else {
+                                    remaining -= skipped
+                                }
                             }
                         }
                         val buf = ByteArray(chunkBytes)
-                        var sentForFile = startOffset
                         while (true) {
                             val read = fis.read(buf)
                             if (read <= 0) break
                             val chunk = if (read == buf.size) buf else buf.copyOf(read)
                             writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_CHUNK, chunk)
-                            sentForFile += read
                             totalSent += read
                             val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
                             onProgress(
@@ -233,7 +268,7 @@ object TransferProtocol {
                                     active = true,
                                     direction = "SEND",
                                     fileName = meta.name,
-                                    transferredBytes = totalSent,
+                                    transferredBytes = totalSent.coerceAtMost(grandTotal),
                                     totalBytes = grandTotal,
                                     speedBytesPerSec = (totalSent / elapsedSec).toLong(),
                                     statusText = "전송 중: ${meta.name}"
@@ -259,19 +294,28 @@ object TransferProtocol {
     }
 
     /**
-     * Receiver side: handles one incoming connection inside TransferForegroundService or tests.
-     * Writes into `.part` temp files inside [targetDir], supports resume offset, verifies SHA-256,
-     * and atomically renames upon success.
+     * Receiver side:
+     * - Cross-checks FILE_META against approved PAIR_REQ
+     * - Uses SHA-256-scoped `.part` files so same-name different-content files never mix
+     * - Rejects chunks overflowing declared size
+     * - Verifies SHA-256 before calling [onCommitFile] (which supports both File & SAF treeUri!)
      */
     fun handleIncomingConnection(
         socket: Socket,
         receiverName: String,
-        targetDir: File,
+        stagingDir: File,
         onPairRequest: (IncomingPairRequest) -> Boolean,
+        onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit = { staged, safeName, _ ->
+            val finalFile = uniqueFile(stagingDir, safeName)
+            if (!staged.renameTo(finalFile)) {
+                staged.copyTo(finalFile, overwrite = true)
+                staged.delete()
+            }
+        },
         onFileCommitted: (File) -> Unit = {},
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
-        if (!targetDir.exists()) targetDir.mkdirs()
+        if (!stagingDir.exists()) stagingDir.mkdirs()
         socket.tcpNoDelay = true
         socket.keepAlive = true
         socket.soTimeout = 30_000
@@ -286,6 +330,7 @@ object TransferProtocol {
             val peerHello = JSONObject(String(peerHelloFrame.payload, Charsets.UTF_8))
             val peerPubBytes = decodeB64(peerHello.getString("pub"))
             val salt = decodeB64(peerHello.getString("salt"))
+            require(salt.size in 16..64) { "Invalid session salt length" }
             val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
 
             val ownKeys = LanCrypto.generateEcKeyPair()
@@ -301,29 +346,35 @@ object TransferProtocol {
             val cipher = LanSessionCipher(sendKey = r2sKey, recvKey = s2rKey, roleSalt = LanCrypto.ROLE_RECEIVER)
 
             cipher.use {
-                // 2. Decrypt PAIR_REQ and ask user
+                // 2. Decrypt PAIR_REQ and validate metadata bounds
                 val (reqType, reqPayload) = readEncrypted(input, cipher)
                 require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }
                 val reqJson = JSONObject(String(reqPayload, Charsets.UTF_8))
                 val arr = reqJson.getJSONArray("files")
-                val files = mutableListOf<FileItemMeta>()
+                require(arr.length() in 1..MAX_FILE_COUNT) { "Invalid file count: ${arr.length()}" }
+
+                val approvedFiles = mutableListOf<FileItemMeta>()
+                var computedTotal = 0L
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    files.add(
+                    val size = o.getLong("size")
+                    require(size in 0..MAX_FILE_BYTES) { "Invalid file size: $size" }
+                    computedTotal += size
+                    approvedFiles.add(
                         FileItemMeta(
                             name = FrameCodec.sanitizeFileName(o.getString("name")),
-                            size = o.getLong("size"),
-                            sha256 = o.getString("sha256"),
+                            size = size,
+                            sha256 = o.getString("sha256").lowercase(),
                             mimeType = o.optString("mime", "application/octet-stream")
                         )
                     )
                 }
-                val totalBytes = reqJson.optLong("totalBytes", files.sumOf { it.size })
+
                 val incoming = IncomingPairRequest(
-                    senderName = reqJson.optString("name", "Android"),
+                    senderName = reqJson.optString("name", "Android").take(48),
                     sasCode = sas,
-                    files = files,
-                    totalBytes = totalBytes
+                    files = approvedFiles,
+                    totalBytes = computedTotal
                 )
 
                 val accepted = onPairRequest(incoming)
@@ -333,18 +384,22 @@ object TransferProtocol {
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_ACCEPT, "{}".toByteArray(Charsets.UTF_8))
 
-                // 3. Receive each file into .part -> verify SHA-256 -> atomic rename
+                // 3. Receive each file strictly matching approved PAIR_REQ entry
                 var totalReceived = 0L
                 val startedAt = System.currentTimeMillis()
-                repeat(files.size) {
+                for (expectedMeta in approvedFiles) {
                     val (metaType, metaPayload) = readEncrypted(input, cipher)
                     require(metaType == FrameCodec.TYPE_FILE_META) { "Expected FILE_META" }
                     val metaJson = JSONObject(String(metaPayload, Charsets.UTF_8))
                     val safeName = FrameCodec.sanitizeFileName(metaJson.getString("name"))
                     val fileSize = metaJson.getLong("size")
-                    val expectedSha = metaJson.getString("sha256")
+                    val expectedSha = metaJson.getString("sha256").lowercase()
 
-                    val partFile = File(targetDir, "$safeName.part")
+                    require(safeName == expectedMeta.name && fileSize == expectedMeta.size && expectedSha == expectedMeta.sha256) {
+                        "FILE_META does not match approved PAIR_REQ entry"
+                    }
+
+                    val partFile = File(stagingDir, partFileName(safeName, expectedSha))
                     val resumeOffset = if (partFile.exists() && partFile.length() in 1 until fileSize) {
                         partFile.length()
                     } else {
@@ -365,6 +420,10 @@ object TransferProtocol {
                         while (fileBytes < fileSize) {
                             val (chunkType, chunk) = readEncrypted(input, cipher)
                             require(chunkType == FrameCodec.TYPE_FILE_CHUNK) { "Expected FILE_CHUNK" }
+                            val remaining = fileSize - fileBytes
+                            require(chunk.size.toLong() <= remaining) {
+                                "Received chunk exceeds declared file size ($fileSize)"
+                            }
                             fos.write(chunk)
                             fileBytes += chunk.size
                             totalReceived += chunk.size
@@ -375,7 +434,7 @@ object TransferProtocol {
                                     direction = "RECV",
                                     fileName = safeName,
                                     transferredBytes = totalReceived,
-                                    totalBytes = totalBytes,
+                                    totalBytes = computedTotal,
                                     speedBytesPerSec = (totalReceived / elapsedSec).toLong(),
                                     statusText = "수신 중: $safeName"
                                 )
@@ -387,12 +446,8 @@ object TransferProtocol {
                     val actualSha = FileInputStream(partFile).use { computeSha256(it) }
                     val ok = actualSha.equals(expectedSha, ignoreCase = true)
                     if (ok) {
-                        val finalFile = uniqueFile(targetDir, safeName)
-                        if (!partFile.renameTo(finalFile)) {
-                            partFile.copyTo(finalFile, overwrite = true)
-                            partFile.delete()
-                        }
-                        onFileCommitted(finalFile)
+                        onCommitFile(partFile, safeName, expectedMeta.mimeType)
+                        onFileCommitted(partFile)
                     } else {
                         partFile.delete()
                     }
@@ -406,15 +461,14 @@ object TransferProtocol {
                     if (!ok) return false
                 }
 
-                // Consume SESSION_DONE
                 runCatching { readEncrypted(input, cipher) }
-                onProgress(TransferProgress(false, "RECV", "", totalBytes, totalBytes, 0, "수신 완료 (${files.size}개)"))
+                onProgress(TransferProgress(false, "RECV", "", computedTotal, computedTotal, 0, "수신 완료 (${approvedFiles.size}개)"))
                 true
             }
         }
     }
 
-    private fun uniqueFile(dir: File, safeName: String): File {
+    internal fun uniqueFile(dir: File, safeName: String): File {
         var candidate = File(dir, safeName)
         if (!candidate.exists()) return candidate
         val dot = safeName.lastIndexOf('.')
@@ -429,14 +483,12 @@ object TransferProtocol {
     }
 }
 
-/**
- * Lightweight background TCP server accepting incoming transfers one session at a time.
- */
 class TransferServer(
     private val port: Int,
     private val receiverNameProvider: () -> String,
-    private val targetDirProvider: () -> File,
+    private val stagingDirProvider: () -> File,
     private val onPairRequest: (IncomingPairRequest) -> Boolean,
+    private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit,
     private val onFileCommitted: (File) -> Unit,
     private val onProgress: (TransferProgress) -> Unit
 ) {
@@ -456,8 +508,9 @@ class TransferServer(
                 TransferProtocol.handleIncomingConnection(
                     socket = client,
                     receiverName = receiverNameProvider(),
-                    targetDir = targetDirProvider(),
+                    stagingDir = stagingDirProvider(),
                     onPairRequest = onPairRequest,
+                    onCommitFile = onCommitFile,
                     onFileCommitted = onFileCommitted,
                     onProgress = onProgress
                 )

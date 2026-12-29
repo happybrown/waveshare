@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -37,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private var targetPeerForSend: PeerDevice? = null
     private var latestPeers: List<PeerDevice> = emptyList()
     private var scanning = true
+    private var shownPromptId: Long = -1L
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -49,8 +51,8 @@ class MainActivity : AppCompatActivity() {
             val persisted = runCatching { storage.persistTreePermission(uri) }.isSuccess
             selectedFolderUri = uri
             if (persisted) {
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putString(KEY_FOLDER_URI, uri.toString()).apply()
+                getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(TransferForegroundService.KEY_FOLDER_URI, uri.toString()).apply()
             }
             binding.txtSavePath.text = "저장 위치: ${uri.lastPathSegment ?: uri}" +
                 if (persisted) "" else " (권한 유지 실패)"
@@ -85,7 +87,8 @@ class MainActivity : AppCompatActivity() {
         requestNotifPermissionIfNeeded()
         TransferForegroundService.start(this)
 
-        getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_FOLDER_URI, null)
+        getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+            .getString(TransferForegroundService.KEY_FOLDER_URI, null)
             ?.let { saved ->
                 selectedFolderUri = Uri.parse(saved)
                 binding.txtSavePath.text = "저장 위치: ${selectedFolderUri?.lastPathSegment ?: saved}"
@@ -129,7 +132,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 launch {
                     TransferForegroundService.pendingPair.collect { prompt ->
-                        if (prompt != null) showIncomingPairDialog(prompt)
+                        if (prompt != null && prompt.id != shownPromptId) {
+                            shownPromptId = prompt.id
+                            showIncomingPairDialog(prompt)
+                        } else if (prompt == null) {
+                            shownPromptId = -1L
+                        }
                     }
                 }
                 launch {
@@ -276,8 +284,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleShareIntent(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 when {
                     stream != null -> Toast.makeText(this, "공유 파일 준비됨", Toast.LENGTH_SHORT).show()
@@ -286,13 +293,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                val streams = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                val streams = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 Toast.makeText(this, "다중 파일 ${streams?.size ?: 0}개 공유 수신 대기", Toast.LENGTH_SHORT).show()
             }
         }
     }
 }
-
-private const val PREFS = "waveshare"
-private const val KEY_FOLDER_URI = "folder_uri"
