@@ -125,14 +125,6 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnFilesSort"
-            style="@style/Widget.WaveShare.SmallTextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:contentDescription="@string/files_sort_cd"
-            android:text="@string/files_sort_name" />
-
         <ImageButton
             android:id="@+id/btnViewToggle"
             android:layout_width="44dp"
@@ -415,11 +407,47 @@
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
 
+    <!-- Sort sub-bar: [sort icon + criterion] | [↑/↓] — two independent controls -->
+    <LinearLayout
+        android:id="@+id/rowSortBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:gravity="center_vertical|end"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSortKey"
+            style="@style/Widget.WaveShare.SortBarButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:contentDescription="@string/files_sort_cd"
+            android:text="@string/files_sort_date"
+            app:icon="@drawable/ic_sort" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="18dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="4dp"
+            android:background="@color/ws_stroke" />
+
+        <ImageButton
+            android:id="@+id/btnSortDirection"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/files_sort_descending"
+            android:scaleType="centerInside"
+            app:srcCompat="@drawable/ic_arrow_downward"
+            app:tint="@color/ws_text_primary" />
+    </LinearLayout>
+
     <!-- Content -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="4dp"
         android:layout_weight="1">
 
         <ListView

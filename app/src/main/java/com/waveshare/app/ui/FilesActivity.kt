@@ -60,10 +60,12 @@ import com.waveshare.app.util.FileEntryInfo
 import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.FileScanRules
-import com.waveshare.app.util.FileSort
 import com.waveshare.app.util.LocalFileItem
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.ZipEncoding
+import com.waveshare.app.util.SortDirection
+import com.waveshare.app.util.SortKey
+import com.waveshare.app.util.SortPreference
 import com.waveshare.app.util.resolveConflictName
 import com.waveshare.app.util.sortFileEntries
 import java.io.File
@@ -128,8 +130,8 @@ class FilesActivity : AppCompatActivity() {
     private val selected = LinkedHashSet<Uri>()
     private var clipboard: List<Entry> = emptyList()
     private var clipboardCut = false
-    private var sort = FileSort.NAME
-    private var sortAscending = true
+    private var sortKey = SortPreference.DEFAULT_KEY
+    private var sortDirection = SortPreference.DEFAULT_DIRECTION
     private var query = ""
     private var showHidden = false
     private var showExtension = true
@@ -226,9 +228,18 @@ class FilesActivity : AppCompatActivity() {
         lastResumeAccess = allFilesAccess
 
         val p = prefs()
-        sort = runCatching { FileSort.valueOf(p.getString(KEY_SORT, FileSort.NAME.name)!!) }
-            .getOrDefault(FileSort.NAME)
-        sortAscending = p.getBoolean(KEY_SORT_ASC, true)
+        // Split sort prefs; falls back to (and migrates) the old combined files_sort + files_sort_asc.
+        val sortSelection = SortPreference.resolve(
+            storedKey = p.getString(KEY_SORT_KEY, null),
+            storedDirection = p.getString(KEY_SORT_DIRECTION, null),
+            legacySort = p.getString(KEY_SORT_LEGACY, null),
+            legacyAscending = if (p.contains(KEY_SORT_ASC_LEGACY)) {
+                p.getBoolean(KEY_SORT_ASC_LEGACY, true)
+            } else null
+        )
+        sortKey = sortSelection.key
+        sortDirection = sortSelection.direction
+        if (!p.contains(KEY_SORT_KEY) || !p.contains(KEY_SORT_DIRECTION)) persistSort()
         showHidden = AppPreferences.isShowHiddenFiles(this)
         showExtension = p.getBoolean(KEY_EXT, true)
         groupByDate = p.getBoolean(KEY_GROUP, false)
@@ -250,7 +261,8 @@ class FilesActivity : AppCompatActivity() {
         binding.editFilesSearch.setText(query)
 
         binding.btnFilesBack.setOnClickListener { goBack() }
-        binding.btnFilesSort.setOnClickListener { cycleSort() }
+        binding.btnSortKey.setOnClickListener { showSortKeyDialog() }
+        binding.btnSortDirection.setOnClickListener { toggleSortDirection() }
         binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
         binding.btnViewToggle.setOnClickListener {
             gridView = !gridView
@@ -321,7 +333,7 @@ class FilesActivity : AppCompatActivity() {
         binding.listFiles.setOnItemLongClickListener { _, _, pos, _ -> longClick(pos) }
         binding.gridFiles.setOnItemLongClickListener { _, _, pos, _ -> longClick(pos) }
 
-        updateSortLabel()
+        updateSortUi()
         applyViewMode()
         val extraCategory = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_CATEGORY) else null
         val extraMode = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_MODE) else null
@@ -594,9 +606,6 @@ class FilesActivity : AppCompatActivity() {
         }
         primeChildCounts(resolved)
         val filtered = resolved.filter { showHidden || !FileNames.isHiddenName(it.name) }
-        if (forMode == Mode.CATEGORY && category == "recent") {
-            return filtered.sortedByDescending { it.modified }
-        }
         return sortEntries(filtered)
     }
 
@@ -693,7 +702,7 @@ class FilesActivity : AppCompatActivity() {
 
     private fun sortEntries(list: List<Entry>): List<Entry> {
         val infos = list.map { FileEntryInfo(it.name, it.isDirectory, it.size, it.modified) }
-        val order = sortFileEntries(infos, sort, sortAscending)
+        val order = sortFileEntries(infos, sortKey, sortDirection)
         val byInfo = list.groupBy { FileEntryInfo(it.name, it.isDirectory, it.size, it.modified) }
         val used = HashMap<FileEntryInfo, Int>()
         return order.mapNotNull { info ->
@@ -1380,28 +1389,65 @@ class FilesActivity : AppCompatActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    private fun cycleSort() {
-        sort = when (sort) {
-            FileSort.NAME -> FileSort.SIZE
-            FileSort.SIZE -> FileSort.DATE
-            FileSort.DATE -> FileSort.NAME
-        }
-        sortAscending = sort == FileSort.NAME
-        prefs().edit().putString(KEY_SORT, sort.name)
-            .putBoolean(KEY_SORT_ASC, sortAscending).apply()
-        updateSortLabel()
+    /** 기준(날짜/크기/이름/형식)만 바꾸고 방향은 그대로 둔다. */
+    private fun selectSortKey(key: SortKey) {
+        if (key == sortKey) return
+        sortKey = key
+        persistSort()
+        updateSortUi()
         refresh()
     }
 
-    private fun updateSortLabel() {
-        val base = getString(
-            when (sort) {
-                FileSort.NAME -> R.string.files_sort_name
-                FileSort.SIZE -> R.string.files_sort_size
-                FileSort.DATE -> R.string.files_sort_date
+    /** 한 번 누르면 오름차순 ↔ 내림차순만 뒤집는다. 기준은 유지. */
+    private fun toggleSortDirection() {
+        sortDirection = sortDirection.flipped()
+        persistSort()
+        updateSortUi()
+        refresh()
+    }
+
+    private fun persistSort() {
+        prefs().edit()
+            .putString(KEY_SORT_KEY, sortKey.name)
+            .putString(KEY_SORT_DIRECTION, sortDirection.name)
+            .apply()
+    }
+
+    private fun showSortKeyDialog() {
+        val keys = arrayOf(SortKey.DATE, SortKey.SIZE, SortKey.NAME, SortKey.TYPE)
+        val labels = arrayOf(
+            getString(R.string.files_sort_date),
+            getString(R.string.files_sort_size),
+            getString(R.string.files_sort_name),
+            getString(R.string.files_sort_type)
+        )
+        val checked = keys.indexOf(sortKey).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_sort_title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                selectSortKey(keys[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun updateSortUi() {
+        binding.btnSortKey.text = getString(
+            when (sortKey) {
+                SortKey.DATE -> R.string.files_sort_date
+                SortKey.SIZE -> R.string.files_sort_size
+                SortKey.NAME -> R.string.files_sort_name
+                SortKey.TYPE -> R.string.files_sort_type
             }
         )
-        binding.btnFilesSort.text = base + if (sortAscending) " ↑" else " ↓"
+        val ascending = sortDirection == SortDirection.ASC
+        binding.btnSortDirection.setImageResource(
+            if (ascending) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+        )
+        binding.btnSortDirection.contentDescription = getString(
+            if (ascending) R.string.files_sort_ascending else R.string.files_sort_descending
+        )
     }
 
     // ---- Adapters & thumbnails ----
@@ -1688,13 +1734,13 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun showOptions() {
+        // Sort direction now lives on the dedicated sort bar (btnSortDirection), not here.
         val labels = arrayOf(
             getString(R.string.files_opt_hidden),
             getString(R.string.files_opt_extension),
-            getString(R.string.files_opt_group_date),
-            getString(R.string.files_opt_sort_asc)
+            getString(R.string.files_opt_group_date)
         )
-        val checked = booleanArrayOf(showHidden, showExtension, groupByDate, sortAscending)
+        val checked = booleanArrayOf(showHidden, showExtension, groupByDate)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.files_options)
             .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
@@ -1704,15 +1750,12 @@ class FilesActivity : AppCompatActivity() {
                 showHidden = checked[0]
                 showExtension = checked[1]
                 groupByDate = checked[2]
-                sortAscending = checked[3]
                 // Same preference the Settings screen toggles, so both stay in step.
                 AppPreferences.setShowHiddenFiles(this, showHidden)
                 prefs().edit()
                     .putBoolean(KEY_EXT, showExtension)
                     .putBoolean(KEY_GROUP, groupByDate)
-                    .putBoolean(KEY_SORT_ASC, sortAscending)
                     .apply()
-                updateSortLabel()
                 refresh()
             }
             .setNegativeButton(R.string.action_cancel, null)
@@ -3426,8 +3469,12 @@ class FilesActivity : AppCompatActivity() {
         private const val RECENT_LIMIT = 300
         private const val PREFS = "waveshare_files"
         private const val KEY_ROOT = "files_root_uri"
-        private const val KEY_SORT = "files_sort"
-        private const val KEY_SORT_ASC = "files_sort_asc"
+        private const val KEY_SORT_KEY = "files_sort_key"
+        private const val KEY_SORT_DIRECTION = "files_sort_direction"
+
+        /** Legacy combined prefs, read once to migrate existing installs. */
+        private const val KEY_SORT_LEGACY = "files_sort"
+        private const val KEY_SORT_ASC_LEGACY = "files_sort_asc"
         private const val KEY_EXT = "files_show_extension"
         private const val KEY_GROUP = "files_group_date"
         private const val KEY_GRID = "files_grid_view"
