@@ -89,6 +89,7 @@
     <string name="files_action_rename">이름 변경</string>
     <string name="files_action_compress">압축하기</string>
     <string name="files_action_extract">압축 해제</string>
+    <string name="files_zip_too_large">압축 파일이 너무 커서 중단했어요</string>
     <string name="files_action_info">속성</string>
     <string name="files_action_delete">삭제</string>
     <string name="files_delete_title">삭제할까요?</string>

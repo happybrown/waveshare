@@ -1324,10 +1324,16 @@ class FilesActivity : AppCompatActivity() {
 
     private fun extractZipInto(source: Uri, folder: DocumentFile, onlyEntry: String?): Int {
         var count = 0
+        var entriesSeen = 0
+        var totalBytes = 0L
         val input = contentResolver.openInputStream(source) ?: return 0
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val zipEntry = zip.nextEntry ?: break
+                // ZIP-bomb guard: cap entry count and cumulative extracted bytes.
+                if (++entriesSeen > MAX_ZIP_ENTRIES) {
+                    throw IllegalStateException(getString(R.string.files_zip_too_large))
+                }
                 if (onlyEntry != null && zipEntry.name != onlyEntry) {
                     zip.closeEntry()
                     continue
@@ -1350,7 +1356,24 @@ class FilesActivity : AppCompatActivity() {
                     val leaf = FileNames.uniqueName(existingNames(dir), leafSegments.last())
                     val file = dir.createFile("application/octet-stream", leaf)
                     if (file != null) {
-                        contentResolver.openOutputStream(file.uri)?.use { zip.copyTo(it) }
+                        var overflow = false
+                        contentResolver.openOutputStream(file.uri)?.use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                                    overflow = true
+                                    break
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        if (overflow) {
+                            file.delete()
+                            throw IllegalStateException(getString(R.string.files_zip_too_large))
+                        }
                         count++
                     }
                 }
@@ -1628,6 +1651,8 @@ class FilesActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val MAX_ZIP_ENTRIES = 10_000
+        private const val MAX_ZIP_TOTAL_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB
         private const val PREFS = "waveshare_files"
         private const val KEY_ROOT = "files_root_uri"
         private const val KEY_SORT = "files_sort"
