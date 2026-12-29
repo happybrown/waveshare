@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark theme: transparent status bar over a dark background needs light icons. -->
+    <style name="Theme.WaveShare" parent="Base.Theme.WaveShare">
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
