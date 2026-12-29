@@ -273,7 +273,7 @@ class MainActivity : AppCompatActivity() {
         binding.progressTransfer.visibility = if (p.active) View.VISIBLE else View.GONE
         binding.progressTransfer.progress = pct
         binding.txtScanStatus.text = if (p.active) {
-            "${p.statusText} · $pct% (${String.format("%.1f", mbps)} MB/s)"
+            "${p.statusText} · $pct% (${String.format(Locale.US, "%.1f", mbps)} MB/s)"
         } else {
             p.statusText
         }
@@ -342,7 +342,7 @@ class MainActivity : AppCompatActivity() {
             if (req.files.size > 5) "\n• 외 ${req.files.size - 5}개" else ""
         val message = "보낸 기기: ${req.senderName}\n" +
             "확인 코드(SAS): ${req.sasCode}\n" +
-            "총 ${req.files.size}개 (${String.format("%.2f", mb)} MB)\n\n" +
+            "총 ${req.files.size}개 (${String.format(Locale.US, "%.2f", mb)} MB)\n\n" +
             fileSummary + dangerNote
 
         MaterialAlertDialogBuilder(this)

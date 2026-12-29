@@ -3,6 +3,10 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [Unreleased]
+### Fixed
+- **Dark-mode status-bar icons**: Split `Base.Theme.WaveShare` from `Theme.WaveShare` and override `android:windowLightStatusBar=false` in `values-night/themes.xml` so status-bar icons stay legible in night mode.
+- **Locale-safe number formatting**: Use `String.format(Locale.US, ...)` for transfer speed and file size in `MainActivity`.
 ## [0.4.0-m4] - 2026-12-29
 ### Added
 - **Transfer History (`TransferHistoryStore`, `TransferHistoryCodec`)**: Persistent last-50 send/receive history in `SharedPreferences` shown on both phone & tablet UI with a clear button.

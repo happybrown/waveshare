@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.WaveShare" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Base.Theme.WaveShare" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/ws_primary</item>
         <item name="colorOnPrimary">@color/ws_on_primary</item>
         <item name="colorPrimaryContainer">@color/ws_primary_container</item>
@@ -32,6 +32,8 @@
         <item name="materialCardViewStyle">@style/Widget.WaveShare.Card</item>
     </style>
 
+        <!-- Base theme split out so values-night can override windowLightStatusBar. -->
+        <style name="Theme.WaveShare" parent="Base.Theme.WaveShare" />
     <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">
         <item name="android:minHeight">52dp</item>
         <item name="cornerRadius">16dp</item>
