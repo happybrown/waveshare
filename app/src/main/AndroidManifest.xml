@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- LAN discovery & transfer (API 22~35) -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -31,11 +32,19 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
+    <!-- Android 11+: READ_MEDIA_* never exposes non-media files (PDF/HWP/DOCX/ZIP)
+         written by other apps into Download/ or Documents/. "All files access" is the
+         only way to see them, so Document/Download categories read the filesystem directly. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.WaveShare"
         android:usesCleartextTraffic="false">
@@ -71,5 +80,17 @@
             android:name=".service.TransferForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Shares raw filesystem entries (Download/Documents scanned with all-files access)
+             as content:// URIs so API 24+ never throws FileUriExposedException. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

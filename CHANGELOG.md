@@ -16,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 
 ## [Unreleased]
 ### Added
+- **Wave 3 UI polish — segmented storage bar, recent-files card, breadcrumb chips & FAB**:
+  - `내 저장소` card now shows a multi-color segmented breakdown bar (`SegmentedStorageBar`: Image blue · Video purple · Audio coral · Document amber · Other slate) with a colored-dot legend of counts, falling back to the used/total fill while counts are unknown.
+  - New `최근 파일` quick-preview card on the home screen (up to 3 newest files with category badge, title, `크기 · 시간`) and a `전체 보기 ›` shortcut into the file manager; tapping a row opens the file immediately.
+  - File manager path line upgraded to scrollable pill breadcrumb chips (`내 저장소 › Download › …`, tap any segment to jump back up) plus an Ocean-Blue floating action pill (`새 폴더`, `폴더 직접 열기`, `주변 기기로 보내기`), hidden while items are selected.
 - **Wave 2 UI polish — flagship motion, counts & empty states**:
   - Smooth `AutoTransition` glide when toggling `주변 공유` on/off, pulsing live scan dot, and staggered rise-in for newly discovered peer cards.
   - Rounded `<ripple>` touch feedback (`bg_ripple_card/row/tile/pill`) on category tiles, quick-access tiles, file rows/grid cells and peer cards.
@@ -29,6 +33,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 - **Dialog strings** (IP connect, peer picker, incoming pair request, settings, exit) moved into `strings.xml`.
 
 ### Fixed
+- **Missing documents in `다운로드` / `문서` on Android 11+ (scoped storage)**: `READ_MEDIA_*` never exposes non-media files (PDF, HWP, HWPX, DOCX, XLSX, PPTX, TXT, ZIP, APK) written by other apps. Added `MANAGE_EXTERNAL_STORAGE` (`AllFilesAccess` helper, `FileProvider` + `res/xml/file_paths.xml` for safe sharing of raw files), direct filesystem listing for `다운로드` (files + subfolders), recursive document scan of `Download/`, `Documents/` and top-level user folders (depth 4 / 1,500 files cap, `Android/` and hidden folders skipped), MediaStore + filesystem merge for `최근`, and real category counts on the home screen. Without the permission a calm inline banner offers `설정에서 허용` / `폴더 직접 고르기`, and lists refresh automatically in `onResume`.
 - **Version from tag / gradle.properties**: `appVersion` lives in `gradle.properties` as the local default; the release workflow reads the `vX.Y.Z` tag and passes `-PappVersion=X.Y.Z`, and `versionCode` is derived from it (`major*10000 + minor*100 + patch`, so `0.7.0` → `700`). APK filename uses the same version.
 - **APK filename version mismatch**: the APK filename now derives from `versionName` (single `appVersionName` value), so releases no longer ship as `WaveShare-0.6.9-release.apk` while the app reports `0.7.0`.
 - **Unknown-size content URIs**: when `OpenableColumns.SIZE` is null, the stream is staged to cache to learn its real length instead of declaring size 0 (which made the receiver reject chunks as oversized).
