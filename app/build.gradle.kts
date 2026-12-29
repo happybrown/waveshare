@@ -3,13 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// 버전의 단일 출처: versionName과 APK 파일명이 항상 같은 값을 쓴다.
+val appVersionName = "0.7.0"
+
 android {
     namespace = "com.waveshare.app"
     compileSdk = 35
 
-    // APK 파일명에 앱 이름과 버전을 넣는다: WaveShare-0.6.9-release.apk
+    // APK 파일명: WaveShare-<versionName>-<buildType>.apk (예: WaveShare-0.7.0-release.apk)
     base {
-        archivesName.set("WaveShare-0.6.9")
+        archivesName.set("WaveShare-$appVersionName")
     }
 
     defaultConfig {
@@ -17,7 +20,7 @@ android {
         minSdk = 22 // Galaxy Tab A6 7.0 (Android 5.1.1) & 10.1 (Android 8.1)
         targetSdk = 35
         versionCode = 10
-        versionName = "0.7.0"
+        versionName = appVersionName
 
         vectorDrawables.useSupportLibrary = true
     }
