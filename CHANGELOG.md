@@ -16,6 +16,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 
 ## [Unreleased]
 ### Added
+- **Selection-mode UI (Samsung My Files style) & exact file metadata**:
+  - Long-press enters selection mode: a floating pill header (`○ count … 취소`) replaces the app bar/search/chips, circular checkboxes appear on rows, and a floating pill action bar (`이동 · 복사 · 공유 · 삭제 · 더보기`) slides in above the list with the `+` FAB hidden. Normal browsing stays checkbox-free.
+  - Rows now show the exact localized Korean timestamp (`12월 14일 오후 5:12`, or `2025년 4월 23일 오후 10:58` for other years; `날짜 정보 없음` when missing) and right-aligned metadata: direct child count (`5개`) for folders, exact size (`2.4 MB`, `842 KB`, `120 B`) for files. Grid cells gained the same subtitle and circular check indicator.
+  - New pure `FileMetadataFormat` utility normalizes MediaStore seconds → millis (guard for already-ms values), resolves unknown content sizes via `OpenableColumns.SIZE` / `AssetFileDescriptor.length` (never a bogus `0 B`), counts folder children off the main thread (cached), and sets ZIP entry timestamps. Covered by `FileMetadataFormatTest` (10 tests).
+  - Clipboard paste now works in `다운로드`/`문서` (raw filesystem) folders too, and ZIP compress/extract/restore-from-trash gained raw-filesystem support.
 - **Wave 3 UI polish — segmented storage bar, recent-files card, breadcrumb chips & FAB**:
   - `내 저장소` card now shows a multi-color segmented breakdown bar (`SegmentedStorageBar`: Image blue · Video purple · Audio coral · Document amber · Other slate) with a colored-dot legend of counts, falling back to the used/total fill while counts are unknown.
   - New `최근 파일` quick-preview card on the home screen (up to 3 newest files with category badge, title, `크기 · 시간`) and a `전체 보기 ›` shortcut into the file manager; tapping a row opens the file immediately.

@@ -56,6 +56,7 @@ import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.DeviceTier
+import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.NetworkUtils
@@ -63,7 +64,6 @@ import com.waveshare.app.util.StorageBreakdown
 import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -532,11 +532,14 @@ class MainActivity : AppCompatActivity() {
                     val name = cursor.getString(nameCol) ?: continue
                     if (FileNames.isHiddenName(name)) continue
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    // MediaStore.DATE_MODIFIED is in seconds; normalize to millis (already-ms values pass through).
+                    val rawDate = if (dateCol >= 0 && !cursor.isNull(dateCol)) cursor.getLong(dateCol) else 0L
+                    val rawSize = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else -1L
                     candidates.add(
                         RecentFile(
                             name = name,
-                            size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
-                            modified = if (dateCol >= 0) cursor.getLong(dateCol) * 1000 else 0L,
+                            size = rawSize,
+                            modified = FileMetadataFormat.normalizeEpoch(rawDate),
                             mime = mime,
                             uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
                             file = null
@@ -582,7 +585,7 @@ class MainActivity : AppCompatActivity() {
             row.txtRecentIcon.setTextColor(ContextCompat.getColor(this, recentFg(category)))
             row.txtRecentName.text = item.name
             row.txtRecentMeta.text =
-                "${FileNames.formatSize(item.size)} · ${friendlyTime(item.modified)}"
+                "${FileMetadataFormat.formatSize(item.size)} · ${friendlyTime(item.modified)}"
             row.root.contentDescription = item.name
             row.root.setOnClickListener { openRecentFile(item) }
             binding.recentFilesList.addView(row.root)
@@ -616,21 +619,10 @@ class MainActivity : AppCompatActivity() {
         else -> R.color.ws_text_secondary
     }
 
-    private fun friendlyTime(millis: Long): String {
-        if (millis <= 0) return "-"
-        val todayStart = (Calendar.getInstance().clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val dayMs = 24L * 60L * 60L * 1000L
-        return when {
-            millis >= todayStart -> SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(millis))
-            millis >= todayStart - dayMs -> getString(R.string.files_date_yesterday)
-            else -> SimpleDateFormat("M월 d일", Locale.KOREA).format(Date(millis))
-        }
-    }
+    private fun friendlyTime(millis: Long): String =
+        FileMetadataFormat.formatModified(
+            millis, System.currentTimeMillis(), getString(R.string.files_date_none)
+        )
 
     private fun openRecentFile(item: RecentFile) {
         val uri = item.file?.let { file ->
