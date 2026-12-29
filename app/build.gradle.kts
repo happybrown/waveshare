@@ -19,12 +19,37 @@ android {
 
     signingConfigs {
         val ksPath = System.getenv("KEYSTORE_FILE")
-        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
-            create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+        val ksPass = System.getenv("KEYSTORE_PASSWORD")
+        val kAlias = System.getenv("KEY_ALIAS")
+        val kPass = System.getenv("KEY_PASSWORD")
+        val envPairs = listOf(
+            "KEYSTORE_FILE" to ksPath,
+            "KEYSTORE_PASSWORD" to ksPass,
+            "KEY_ALIAS" to kAlias,
+            "KEY_PASSWORD" to kPass
+        )
+        val presentCount = envPairs.count { !it.second.isNullOrBlank() }
+        when {
+            presentCount == envPairs.size -> {
+                val ksFile = file(ksPath!!)
+                if (!ksFile.exists()) {
+                    throw org.gradle.api.GradleException("KEYSTORE_FILE does not exist: $ksPath")
+                }
+                create("release") {
+                    storeFile = ksFile
+                    storePassword = ksPass
+                    keyAlias = kAlias
+                    keyPassword = kPass
+                }
+            }
+            presentCount > 0 -> {
+                val missing = envPairs.filter { it.second.isNullOrBlank() }.joinToString(", ") { it.first }
+                throw org.gradle.api.GradleException(
+                    "Incomplete release signing configuration. Missing env var(s): $missing"
+                )
+            }
+            else -> {
+                logger.warn("WaveShare: No KEYSTORE_* env vars set — release APK will be built UNSIGNED.")
             }
         }
     }
