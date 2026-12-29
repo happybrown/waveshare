@@ -53,6 +53,25 @@
         <item name="android:letterSpacing">0</item>
     </style>
 
+    <!-- Outlined pill (나중에 · 업데이트 확인) for the update sheet and Settings row -->
+    <style name="Widget.WaveShare.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">50dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="cornerRadius">999dp</item>
+        <item name="android:paddingLeft">18dp</item>
+        <item name="android:paddingRight">18dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textColor">@color/ws_text_primary</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">@color/ws_stroke</item>
+        <item name="backgroundTint">@color/ws_card</item>
+        <item name="rippleColor">@color/ws_ripple</item>
+    </style>
+
     <style name="Widget.WaveShare.Card" parent="Widget.Material3.CardView.Filled">
         <item name="cardBackgroundColor">@color/ws_card</item>
         <item name="cardCornerRadius">22dp</item>
