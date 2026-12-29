@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
                 val peer = PeerDevice(
                     deviceId = "manual-$host",
                     displayName = "직접 연결 ($host)",
+                    model = host,
                     ipAddress = host,
                     transferPort = port,
                     lastSeenMs = System.currentTimeMillis()
