@@ -1,0 +1,1673 @@
+package com.waveshare.app.ui
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.LruCache
+import android.util.Size
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.waveshare.app.R
+import com.waveshare.app.databinding.ActivityFilesBinding
+import com.waveshare.app.databinding.ItemFileBinding
+import com.waveshare.app.databinding.ItemFileGridBinding
+import com.waveshare.app.databinding.ItemFileHeaderBinding
+import com.waveshare.app.util.ConflictPolicy
+import com.waveshare.app.util.FileEntryInfo
+import com.waveshare.app.util.FileNames
+import com.waveshare.app.util.FileSort
+import com.waveshare.app.util.resolveConflictName
+import com.waveshare.app.util.sortFileEntries
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Built-in file manager meant to replace a basic stock file app.
+ *
+ * Sources: SAF tree browsing, MediaStore categories (recent/image/video/
+ * audio/document/download), favorites, recent-opened history, an app-private
+ * trash folder, recursive search, and ZIP contents. Actions: open / open-with,
+ * preview (image/text), rename (single + batch), copy/move with conflict
+ * policy, delete / trash / restore, new folder, folder-size, ZIP
+ * compress/extract (zip-slip safe), share, and send via WaveShare.
+ *
+ * Limits: SAF/MediaStore scope only — no root or other apps' private data;
+ * MediaStore rename/delete may be refused by the provider; trash lives in
+ * app-specific storage, so uninstalling the app empties it.
+ */
+class FilesActivity : AppCompatActivity() {
+
+    enum class Mode { HOME, BROWSE, CATEGORY, FAVORITES, RECENT, TRASH, SEARCH, ZIP }
+
+    data class Entry(
+        val uri: Uri,
+        val name: String,
+        val isDirectory: Boolean,
+        val size: Long,
+        val modified: Long,
+        val mime: String?,
+        val path: String = "",
+        val header: String? = null,
+        val zipEntry: String? = null,
+        val trashId: String? = null
+    )
+
+    private lateinit var binding: ActivityFilesBinding
+    private var rootUri: Uri? = null
+    private val stack = ArrayDeque<Uri>()
+    private var mode = Mode.HOME
+    private var category = ""
+    private var entries: List<Entry> = emptyList()
+    private var visible: List<Entry> = emptyList()
+    private val selected = LinkedHashSet<Uri>()
+    private var clipboard: List<Entry> = emptyList()
+    private var clipboardCut = false
+    private var sort = FileSort.NAME
+    private var sortAscending = true
+    private var query = ""
+    private var showHidden = false
+    private var showExtension = true
+    private var groupByDate = false
+    private var recursiveSearch = false
+    private var extFilter: Set<String> = emptySet()
+    private var gridView = false
+    private var zipSource: Entry? = null
+
+    private val thumbCache = LruCache<String, Bitmap>(64)
+
+    private val rootPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            rootUri = uri
+            prefs().edit().putString(KEY_ROOT, uri.toString()).apply()
+            stack.clear()
+            stack.addLast(uri)
+            selected.clear()
+            mode = Mode.BROWSE
+            refresh()
+        }
+    }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result.values.any { it }) refresh()
+        else toast(getString(R.string.files_permission_needed))
+    }
+
+    private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
+        super.onCreate(savedInstanceState)
+        binding = ActivityFilesBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        val p = prefs()
+        sort = runCatching { FileSort.valueOf(p.getString(KEY_SORT, FileSort.NAME.name)!!) }
+            .getOrDefault(FileSort.NAME)
+        sortAscending = p.getBoolean(KEY_SORT_ASC, true)
+        showHidden = p.getBoolean(KEY_HIDDEN, false)
+        showExtension = p.getBoolean(KEY_EXT, true)
+        groupByDate = p.getBoolean(KEY_GROUP, false)
+        gridView = p.getBoolean(KEY_GRID, false)
+        rootUri = p.getString(KEY_ROOT, null)?.let { Uri.parse(it) }
+
+        val savedStack = savedInstanceState?.getStringArrayList(STATE_STACK)
+        if (!savedStack.isNullOrEmpty()) savedStack.forEach { stack.addLast(Uri.parse(it)) }
+        else rootUri?.let { stack.addLast(it) }
+        savedInstanceState?.getStringArrayList(STATE_SELECTED)
+            ?.forEach { selected.add(Uri.parse(it)) }
+        query = savedInstanceState?.getString(STATE_QUERY, "") ?: ""
+        mode = savedInstanceState?.getString(STATE_MODE)
+            ?.let { runCatching { Mode.valueOf(it) }.getOrNull() } ?: Mode.HOME
+        category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
+        binding.editFilesSearch.setText(query)
+
+        binding.btnPickRoot.setOnClickListener { rootPicker.launch(rootUri) }
+        binding.btnFilesBack.setOnClickListener { goBack() }
+        binding.btnFilesRefresh.setOnClickListener { refresh() }
+        binding.btnFilesSort.setOnClickListener { cycleSort() }
+        binding.btnNewFolder.setOnClickListener { promptNewFolder() }
+        binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
+        binding.btnFilesHome.setOnClickListener { mode = Mode.HOME; selected.clear(); refresh() }
+        binding.btnViewToggle.setOnClickListener {
+            gridView = !gridView
+            prefs().edit().putBoolean(KEY_GRID, gridView).apply()
+            applyViewMode()
+        }
+        binding.btnSearchOptions.setOnClickListener { showSearchOptions() }
+        binding.btnFilesOptions.setOnClickListener { showOptions() }
+        binding.btnCatRecent.setOnClickListener { openCategory("recent") }
+        binding.btnCatImage.setOnClickListener { openCategory("image") }
+        binding.btnCatVideo.setOnClickListener { openCategory("video") }
+        binding.btnCatAudio.setOnClickListener { openCategory("audio") }
+        binding.btnCatDocument.setOnClickListener { openCategory("document") }
+        binding.btnCatDownload.setOnClickListener { openCategory("download") }
+        binding.btnFavorites.setOnClickListener { mode = Mode.FAVORITES; selected.clear(); refresh() }
+        binding.btnTrash.setOnClickListener { mode = Mode.TRASH; selected.clear(); refresh() }
+        binding.btnSelectAll.setOnClickListener {
+            visible.filter { it.header == null }.forEach { selected.add(it.uri) }
+            renderSelection(); notifyAdapters()
+        }
+        binding.btnClearSelection.setOnClickListener {
+            selected.clear(); renderSelection(); notifyAdapters()
+        }
+        binding.btnSelectionActions.setOnClickListener {
+            val docs = entries.filter { it.uri in selected }
+            if (docs.isNotEmpty()) showActions(docs)
+        }
+        binding.editFilesSearch.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString()?.trim().orEmpty()
+                if (recursiveSearch && mode == Mode.BROWSE && query.isNotEmpty()) {
+                    mode = Mode.SEARCH
+                    refresh()
+                } else {
+                    if (mode == Mode.SEARCH && query.isEmpty()) mode = Mode.BROWSE
+                    applyFilter()
+                }
+            }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+        })
+        binding.listFiles.adapter = adapter
+        binding.gridFiles.adapter = gridAdapter
+        val click = { pos: Int ->
+            visible.getOrNull(pos)?.takeIf { it.header == null }?.let { onEntryClick(it) }
+        }
+        val longClick = { pos: Int ->
+            visible.getOrNull(pos)?.takeIf { it.header == null }?.let { entry ->
+                if (selected.isEmpty()) {
+                    selected.add(entry.uri); renderSelection(); notifyAdapters()
+                } else showActions(listOf(entry))
+            }
+            true
+        }
+        binding.listFiles.setOnItemClickListener { _, _, pos, _ -> click(pos) }
+        binding.gridFiles.setOnItemClickListener { _, _, pos, _ -> click(pos) }
+        binding.listFiles.setOnItemLongClickListener { _, _, pos, _ -> longClick(pos) }
+        binding.gridFiles.setOnItemLongClickListener { _, _, pos, _ -> longClick(pos) }
+
+        updateSortLabel()
+        applyViewMode()
+        refresh()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(STATE_STACK, ArrayList(stack.map { it.toString() }))
+        outState.putStringArrayList(STATE_SELECTED, ArrayList(selected.map { it.toString() }))
+        outState.putString(STATE_QUERY, query)
+        outState.putString(STATE_MODE, mode.name)
+        outState.putString(STATE_CATEGORY, category)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (selected.isNotEmpty()) {
+            selected.clear(); renderSelection(); notifyAdapters()
+        } else if (!goBack()) {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    /** Returns true when handled internally. */
+    private fun goBack(): Boolean {
+        return when {
+            mode == Mode.BROWSE && stack.size > 1 -> {
+                stack.removeLast(); selected.clear(); refresh(); true
+            }
+            mode != Mode.HOME -> {
+                mode = Mode.HOME; selected.clear(); refresh(); true
+            }
+            else -> false
+        }
+    }
+
+    private fun applyViewMode() {
+        binding.listFiles.visibility = if (gridView) View.GONE else View.VISIBLE
+        binding.gridFiles.visibility = if (gridView) View.VISIBLE else View.GONE
+        binding.btnViewToggle.text = getString(
+            if (gridView) R.string.files_view_list else R.string.files_view_grid
+        )
+    }
+
+    private fun notifyAdapters() {
+        adapter.notifyDataSetChanged()
+        gridAdapter.notifyDataSetChanged()
+    }
+
+    private fun onEntryClick(entry: Entry) {
+        when {
+            selected.isNotEmpty() -> toggleSelected(entry)
+            entry.isDirectory && mode != Mode.TRASH -> {
+                if (stack.isEmpty() || stack.last() != entry.uri) stack.addLast(entry.uri)
+                mode = Mode.BROWSE
+                refresh()
+            }
+            mode == Mode.ZIP -> showActions(listOf(entry))
+            else -> openFile(entry)
+        }
+    }
+
+    private fun currentDir(): DocumentFile? = stack.lastOrNull()?.let { docFrom(it) }
+
+    private fun docFrom(uri: Uri): DocumentFile? =
+        if (uri == rootUri) DocumentFile.fromTreeUri(this, uri)
+        else DocumentFile.fromSingleUri(this, uri)
+
+    private fun entryOf(doc: DocumentFile, path: String = ""): Entry = Entry(
+        uri = doc.uri,
+        name = doc.name ?: "",
+        isDirectory = doc.isDirectory,
+        size = if (doc.isDirectory) 0 else doc.length(),
+        modified = doc.lastModified(),
+        mime = doc.type,
+        path = path
+    )
+
+    // ---- Loading ----
+
+    private fun openCategory(cat: String) {
+        category = cat
+        mode = Mode.CATEGORY
+        selected.clear()
+        val needed = mediaPermissions(cat).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+        refresh()
+    }
+
+    private fun mediaPermissions(cat: String): List<String> = when {
+        Build.VERSION.SDK_INT >= 33 -> when (cat) {
+            "image" -> listOf("android.permission.READ_MEDIA_IMAGES")
+            "video" -> listOf("android.permission.READ_MEDIA_VIDEO")
+            "audio" -> listOf("android.permission.READ_MEDIA_AUDIO")
+            else -> listOf(
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_MEDIA_AUDIO"
+            )
+        }
+        else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun refresh() {
+        binding.btnPaste.visibility =
+            if (clipboard.isNotEmpty() && mode == Mode.BROWSE) View.VISIBLE else View.GONE
+        binding.panelHome.visibility = if (mode == Mode.HOME) View.VISIBLE else View.GONE
+        if (mode == Mode.HOME) renderStorage()
+        binding.progressFiles.visibility = View.VISIBLE
+        val currentMode = mode
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { loadEntries(currentMode) }.getOrNull()
+            }
+            binding.progressFiles.visibility = View.GONE
+            if (loaded == null) {
+                toast(getString(R.string.files_root_lost))
+                entries = emptyList()
+            } else {
+                entries = loaded
+            }
+            binding.txtFilesPath.text = titleForMode()
+            selected.retainAll(entries.map { it.uri }.toSet())
+            applyFilter()
+            renderSelection()
+        }
+    }
+
+    private fun titleForMode(): String = when (mode) {
+        Mode.HOME -> getString(R.string.files_title)
+        Mode.BROWSE, Mode.SEARCH ->
+            stack.mapNotNull { docFrom(it)?.name }.joinToString(" / ")
+                .ifEmpty { getString(R.string.files_title) }
+        Mode.CATEGORY -> getString(
+            when (category) {
+                "image" -> R.string.files_cat_image
+                "video" -> R.string.files_cat_video
+                "audio" -> R.string.files_cat_audio
+                "document" -> R.string.files_cat_document
+                "download" -> R.string.files_cat_download
+                else -> R.string.files_cat_recent
+            }
+        )
+        Mode.FAVORITES -> getString(R.string.files_favorites)
+        Mode.RECENT -> getString(R.string.files_cat_recent)
+        Mode.TRASH -> getString(R.string.files_trash)
+        Mode.ZIP -> zipSource?.name ?: getString(R.string.files_title)
+    }
+
+    private fun loadEntries(forMode: Mode): List<Entry> {
+        val raw = when (forMode) {
+            Mode.HOME, Mode.RECENT -> recentEntries()
+            Mode.BROWSE -> {
+                val dir = currentDir() ?: return emptyList()
+                dir.listFiles().map { entryOf(it) }
+            }
+            Mode.CATEGORY -> mediaStoreEntries(category)
+            Mode.FAVORITES -> favoriteEntries()
+            Mode.TRASH -> trashEntries()
+            Mode.SEARCH -> recursiveSearchEntries()
+            Mode.ZIP -> zipEntries()
+        }
+        val filtered = raw.filter { showHidden || !FileNames.isHiddenName(it.name) }
+        return sortEntries(filtered)
+    }
+
+    private fun sortEntries(list: List<Entry>): List<Entry> {
+        val infos = list.map { FileEntryInfo(it.name, it.isDirectory, it.size, it.modified) }
+        val order = sortFileEntries(infos, sort, sortAscending)
+        val byInfo = list.groupBy { FileEntryInfo(it.name, it.isDirectory, it.size, it.modified) }
+        val used = HashMap<FileEntryInfo, Int>()
+        return order.mapNotNull { info ->
+            val group = byInfo[info] ?: return@mapNotNull null
+            val idx = used.getOrDefault(info, 0)
+            used[info] = idx + 1
+            group.getOrNull(idx)
+        }
+    }
+
+    private fun mediaStoreEntries(cat: String): List<Entry> {
+        val collection: Uri
+        var selection: String? = null
+        var args: Array<String>? = null
+        when (cat) {
+            "image" -> collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            "video" -> collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "audio" -> collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            "download" -> {
+                collection = if (Build.VERSION.SDK_INT >= 29) {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Files.getContentUri("external")
+                }
+                if (Build.VERSION.SDK_INT < 29) {
+                    selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
+                    args = arrayOf("%/Download/%")
+                }
+            }
+            "document" -> {
+                collection = MediaStore.Files.getContentUri("external")
+                if (Build.VERSION.SDK_INT >= 30) {
+                    selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?"
+                    args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT.toString())
+                }
+            }
+            else -> collection = MediaStore.Files.getContentUri("external")
+        }
+        val projection = mutableListOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+        if (Build.VERSION.SDK_INT >= 29) projection += MediaStore.MediaColumns.RELATIVE_PATH
+        else projection += MediaStore.MediaColumns.DATA
+        val out = mutableListOf<Entry>()
+        contentResolver.query(
+            collection, projection.toTypedArray(), selection, args,
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+            val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            val pathCol = if (Build.VERSION.SDK_INT >= 29) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else {
+                cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            }
+            while (cursor.moveToNext() && out.size < 1000) {
+                val name = cursor.getString(nameCol) ?: continue
+                val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                if (cat == "document" && FileNames.categoryOf(name, mime) != "document") continue
+                out += Entry(
+                    uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
+                    name = name,
+                    isDirectory = false,
+                    size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0,
+                    modified = if (dateCol >= 0) cursor.getLong(dateCol) * 1000 else 0,
+                    mime = mime,
+                    path = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
+                )
+            }
+        }
+        return out
+    }
+
+    private fun recursiveSearchEntries(): List<Entry> {
+        val dir = currentDir() ?: return emptyList()
+        val out = mutableListOf<Entry>()
+        fun walk(doc: DocumentFile, path: String, depth: Int) {
+            if (depth > 12 || out.size >= 1000) return
+            for (child in doc.listFiles()) {
+                val name = child.name ?: continue
+                val childPath = if (path.isEmpty()) name else "$path/$name"
+                if (name.contains(query, ignoreCase = true)) {
+                    out += entryOf(child, childPath)
+                }
+                if (child.isDirectory) walk(child, childPath, depth + 1)
+            }
+        }
+        walk(dir, "", 0)
+        return out
+    }
+
+    private fun zipEntries(): List<Entry> {
+        val source = zipSource ?: return emptyList()
+        val out = mutableListOf<Entry>()
+        val input = contentResolver.openInputStream(source.uri) ?: return emptyList()
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val segments = FileNames.safeZipEntrySegments(entry.name)
+                if (segments != null) {
+                    out += Entry(
+                        uri = Uri.parse("zip://${source.uri.hashCode()}/${entry.name}"),
+                        name = segments.last(),
+                        isDirectory = entry.isDirectory,
+                        size = entry.size.coerceAtLeast(0),
+                        modified = entry.time,
+                        mime = null,
+                        path = entry.name,
+                        zipEntry = entry.name
+                    )
+                }
+                zip.closeEntry()
+            }
+        }
+        return out
+    }
+
+    private fun renderStorage() {
+        runCatching {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val total = stat.totalBytes
+            val used = total - stat.availableBytes
+            binding.txtStorage.text = getString(
+                R.string.files_storage,
+                FileNames.formatSize(used),
+                FileNames.formatSize(total),
+                FileNames.usedPercent(used, total)
+            )
+            binding.barStorage.progress = FileNames.usedPercent(used, total)
+        }
+    }
+
+    private fun applyFilter() {
+        var list = entries
+        if (query.isNotEmpty() && mode != Mode.SEARCH) {
+            list = list.filter { it.name.contains(query, ignoreCase = true) }
+        }
+        if (extFilter.isNotEmpty()) {
+            list = list.filter {
+                it.isDirectory || FileNames.extensionOf(it.name) in extFilter
+            }
+        }
+        visible = if (groupByDate && !gridView) withDateHeaders(list) else list
+        binding.txtFilesEmpty.text = getString(
+            when {
+                visible.isNotEmpty() -> R.string.files_empty
+                mode == Mode.TRASH -> R.string.files_trash_empty
+                mode == Mode.FAVORITES -> R.string.files_favorites_empty
+                mode == Mode.HOME || mode == Mode.RECENT -> R.string.files_recent_empty
+                mode == Mode.BROWSE && stack.isEmpty() -> R.string.files_no_root
+                entries.isEmpty() -> R.string.files_empty
+                else -> R.string.files_no_results
+            }
+        )
+        binding.txtFilesEmpty.visibility =
+            if (visible.isEmpty()) View.VISIBLE else View.GONE
+        notifyAdapters()
+    }
+
+    private fun withDateHeaders(list: List<Entry>): List<Entry> {
+        val now = System.currentTimeMillis()
+        val out = mutableListOf<Entry>()
+        var lastKey: String? = null
+        for (entry in list) {
+            val key = if (entry.isDirectory) "folder"
+            else FileNames.dateGroupKey(entry.modified, now)
+            if (key != lastKey) {
+                lastKey = key
+                val label = getString(
+                    when (key) {
+                        "today" -> R.string.files_group_today
+                        "week" -> R.string.files_group_week
+                        "month" -> R.string.files_group_month
+                        "folder" -> R.string.files_folder_meta
+                        else -> R.string.files_group_older
+                    }
+                )
+                out += Entry(Uri.EMPTY, label, false, 0, 0, null, header = label)
+            }
+            out += entry
+        }
+        return out
+    }
+
+    private fun toggleSelected(entry: Entry) {
+        if (!selected.remove(entry.uri)) selected.add(entry.uri)
+        renderSelection()
+        notifyAdapters()
+    }
+
+    private fun renderSelection() {
+        val count = selected.size
+        binding.barSelection.visibility = if (count > 0) View.VISIBLE else View.GONE
+        binding.txtSelection.visibility = if (count > 0) View.VISIBLE else View.GONE
+        binding.txtSelection.text = getString(R.string.files_selected_count, count)
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun cycleSort() {
+        sort = when (sort) {
+            FileSort.NAME -> FileSort.SIZE
+            FileSort.SIZE -> FileSort.DATE
+            FileSort.DATE -> FileSort.NAME
+        }
+        sortAscending = sort == FileSort.NAME
+        prefs().edit().putString(KEY_SORT, sort.name)
+            .putBoolean(KEY_SORT_ASC, sortAscending).apply()
+        updateSortLabel()
+        refresh()
+    }
+
+    private fun updateSortLabel() {
+        val base = getString(
+            when (sort) {
+                FileSort.NAME -> R.string.files_sort_name
+                FileSort.SIZE -> R.string.files_sort_size
+                FileSort.DATE -> R.string.files_sort_date
+            }
+        )
+        binding.btnFilesSort.text = base + if (sortAscending) " ↑" else " ↓"
+    }
+
+    // ---- Adapters & thumbnails ----
+
+    private fun displayName(entry: Entry): String =
+        if (showExtension || entry.isDirectory) entry.name
+        else FileNames.baseNameOf(entry.name)
+
+    private fun metaText(entry: Entry): String = when {
+        mode == Mode.ZIP -> "${FileNames.formatSize(entry.size)} · ${getString(R.string.files_zip_entry_meta)}"
+        entry.isDirectory -> getString(R.string.files_folder_meta)
+        else -> {
+            val ext = FileNames.extensionOf(entry.name)
+            val extPart = if (showExtension && ext.isNotEmpty()) "${ext.uppercase(Locale.ROOT)} · " else ""
+            "$extPart${FileNames.formatSize(entry.size)} · ${formatDate(entry.modified)}"
+        }
+    }
+
+    private val adapter = object : BaseAdapter() {
+        override fun getCount() = visible.size
+        override fun getItem(position: Int) = visible[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) =
+            if (visible[position].header != null) 1 else 0
+        override fun isEnabled(position: Int) = visible[position].header == null
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val entry = visible[position]
+            if (entry.header != null) {
+                val row = if (convertView == null) {
+                    ItemFileHeaderBinding.inflate(layoutInflater, parent, false)
+                } else ItemFileHeaderBinding.bind(convertView)
+                row.txtGroupHeader.text = entry.header
+                return row.root
+            }
+            val row = if (convertView == null) {
+                ItemFileBinding.inflate(layoutInflater, parent, false)
+            } else ItemFileBinding.bind(convertView)
+            row.txtFileIcon.text = iconFor(entry)
+            row.txtFileName.text = displayName(entry)
+            row.txtFileMeta.text = metaText(entry)
+            row.chkFileSelected.isChecked = entry.uri in selected
+            row.chkFileSelected.visibility =
+                if (selected.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+            row.root.contentDescription = entry.name
+            bindThumbnail(entry, row.imgFileThumb, row.txtFileIcon)
+            return row.root
+        }
+    }
+
+    private val gridAdapter = object : BaseAdapter() {
+        override fun getCount() = visible.size
+        override fun getItem(position: Int) = visible[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = if (convertView == null) {
+                ItemFileGridBinding.inflate(layoutInflater, parent, false)
+            } else ItemFileGridBinding.bind(convertView)
+            val entry = visible[position]
+            row.txtGridIcon.text = iconFor(entry)
+            row.txtGridName.text = displayName(entry)
+            row.chkGridSelected.isChecked = entry.uri in selected
+            row.chkGridSelected.visibility =
+                if (selected.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+            row.root.contentDescription = entry.name
+            bindThumbnail(entry, row.imgGridThumb, row.txtGridIcon)
+            return row.root
+        }
+    }
+
+    private fun bindThumbnail(entry: Entry, image: ImageView, icon: TextView) {
+        val category = FileNames.categoryOf(entry.name, entry.mime)
+        if (entry.isDirectory || (category != "image" && category != "video") ||
+            mode == Mode.ZIP || mode == Mode.TRASH
+        ) {
+            image.visibility = View.GONE
+            icon.visibility = View.VISIBLE
+            return
+        }
+        val key = entry.uri.toString()
+        image.tag = key
+        val cached = thumbCache.get(key)
+        if (cached != null) {
+            image.setImageBitmap(cached)
+            image.visibility = View.VISIBLE
+            icon.visibility = View.GONE
+            return
+        }
+        image.visibility = View.GONE
+        icon.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { loadThumbnail(entry) }.getOrNull()
+            }
+            if (bitmap != null) {
+                thumbCache.put(key, bitmap)
+                if (image.tag == key) {
+                    image.setImageBitmap(bitmap)
+                    image.visibility = View.VISIBLE
+                    icon.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun loadThumbnail(entry: Entry): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                return contentResolver.loadThumbnail(entry.uri, Size(192, 192), null)
+            }
+        }
+        if (FileNames.categoryOf(entry.name, entry.mime) != "image") return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(entry.uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 192 &&
+            bounds.outHeight / (sample * 2) >= 192
+        ) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return contentResolver.openInputStream(entry.uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }
+    }
+
+    private fun iconFor(entry: Entry): String {
+        if (entry.isDirectory) return "📁"
+        return when (FileNames.categoryOf(entry.name, entry.mime)) {
+            "image" -> "🖼"
+            "video" -> "🎬"
+            "audio" -> "🎵"
+            "document" -> if (FileNames.extensionOf(entry.name) == "pdf") "📕" else "📄"
+            "archive" -> "🗜"
+            else -> if (entry.name.lowercase(Locale.ROOT).endsWith(".apk")) "📦" else "📄"
+        }
+    }
+
+    private fun formatDate(millis: Long): String =
+        if (millis <= 0) "-"
+        else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
+
+    // ---- Options ----
+
+    private fun showOptions() {
+        val labels = arrayOf(
+            getString(R.string.files_opt_hidden),
+            getString(R.string.files_opt_extension),
+            getString(R.string.files_opt_group_date),
+            getString(R.string.files_opt_sort_asc)
+        )
+        val checked = booleanArrayOf(showHidden, showExtension, groupByDate, sortAscending)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_options)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                showHidden = checked[0]
+                showExtension = checked[1]
+                groupByDate = checked[2]
+                sortAscending = checked[3]
+                prefs().edit()
+                    .putBoolean(KEY_HIDDEN, showHidden)
+                    .putBoolean(KEY_EXT, showExtension)
+                    .putBoolean(KEY_GROUP, groupByDate)
+                    .putBoolean(KEY_SORT_ASC, sortAscending)
+                    .apply()
+                updateSortLabel()
+                refresh()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showSearchOptions() {
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, 0)
+        }
+        val recursiveBox = CheckBox(this).apply {
+            text = getString(R.string.files_opt_recursive)
+            isChecked = recursiveSearch
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        val extInput = EditText(this).apply {
+            hint = getString(R.string.files_opt_ext_filter)
+            setText(extFilter.joinToString(","))
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        container.addView(recursiveBox)
+        container.addView(extInput)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_search_options)
+            .setView(container)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                recursiveSearch = recursiveBox.isChecked
+                extFilter = extInput.text.toString()
+                    .split(',', ' ', ';')
+                    .map { it.trim().removePrefix(".").lowercase(Locale.ROOT) }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                if (recursiveSearch && query.isNotEmpty() && mode == Mode.BROWSE) {
+                    mode = Mode.SEARCH
+                }
+                refresh()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    // ---- Actions ----
+
+    private fun showActions(docs: List<Entry>) {
+        val single = docs.singleOrNull()
+        val labels = mutableListOf<Pair<Int, () -> Unit>>()
+        if (mode == Mode.TRASH) {
+            labels += R.string.files_action_restore to { restoreFromTrash(docs) }
+            labels += R.string.files_action_delete to { confirmDelete(docs) }
+            labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
+        } else if (mode == Mode.ZIP) {
+            if (single != null) {
+                labels += R.string.files_action_extract to { extractZipEntry(single) }
+                labels += R.string.files_action_info to { showInfo(single) }
+            }
+        } else {
+            if (single != null && !single.isDirectory) {
+                labels += R.string.files_action_open to { openFile(single) }
+                labels += R.string.files_action_open_with to { openWith(single) }
+                labels += R.string.files_action_preview to { preview(single) }
+            }
+            if (single != null && FileNames.isArchiveName(single.name)) {
+                labels += R.string.files_action_zip_contents to {
+                    zipSource = single
+                    mode = Mode.ZIP
+                    selected.clear()
+                    refresh()
+                }
+                labels += R.string.files_action_extract to { extract(single) }
+            }
+            labels += R.string.files_action_send to { sendViaWaveShare(docs) }
+            labels += R.string.files_action_share to { shareDocs(docs) }
+            labels += R.string.files_action_copy to { setClipboard(docs, cut = false) }
+            labels += R.string.files_action_cut to { setClipboard(docs, cut = true) }
+            if (single != null) {
+                labels += R.string.files_action_rename to { promptRename(single) }
+            } else {
+                labels += R.string.files_action_batch_rename to { promptBatchRename(docs) }
+            }
+            if (single != null) {
+                val fav = isFavorite(single.uri)
+                labels += (if (fav) R.string.files_action_unfavorite
+                else R.string.files_action_favorite) to { toggleFavorite(single) }
+            }
+            labels += R.string.files_action_compress to { compress(docs) }
+            if (single != null && single.isDirectory) {
+                labels += R.string.files_action_folder_size to { showFolderSize(single) }
+            }
+            if (single != null) {
+                labels += R.string.files_action_info to { showInfo(single) }
+            }
+            labels += R.string.files_action_trash to { moveToTrash(docs) }
+            labels += R.string.files_action_delete to { confirmDelete(docs) }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(single?.name ?: getString(R.string.files_selected_count, docs.size))
+            .setItems(labels.map { getString(it.first) }.toTypedArray()) { _, idx ->
+                labels[idx].second()
+            }
+            .show()
+    }
+
+    private fun mimeOf(entry: Entry): String = entry.mime
+        ?: android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(FileNames.extensionOf(entry.name))
+        ?: "*/*"
+
+    private fun openFile(entry: Entry) {
+        recordRecent(entry)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(entry.uri, mimeOf(entry))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { toast(getString(R.string.files_no_app)) }
+    }
+
+    private fun openWith(entry: Entry) {
+        recordRecent(entry)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(entry.uri, mimeOf(entry))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(intent, getString(R.string.files_action_open_with)))
+        }.onFailure { toast(getString(R.string.files_no_app)) }
+    }
+
+    private fun preview(entry: Entry) {
+        recordRecent(entry)
+        when (FileNames.categoryOf(entry.name, entry.mime)) {
+            "image" -> {
+                val image = ImageView(this).apply {
+                    adjustViewBounds = true
+                    contentDescription = entry.name
+                }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(entry.name)
+                    .setView(image)
+                    .setPositiveButton(R.string.help_close, null)
+                    .show()
+                lifecycleScope.launch {
+                    val bitmap = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                contentResolver.loadThumbnail(entry.uri, Size(1024, 1024), null)
+                            } else {
+                                contentResolver.openInputStream(entry.uri)?.use {
+                                    BitmapFactory.decodeStream(it)
+                                }
+                            }
+                        }.getOrNull()
+                    }
+                    if (bitmap != null) image.setImageBitmap(bitmap)
+                }
+            }
+            "document" -> {
+                if (FileNames.extensionOf(entry.name) in setOf("txt", "md", "csv", "log", "json", "xml")) {
+                    lifecycleScope.launch {
+                        val text = withContext(Dispatchers.IO) {
+                            runCatching {
+                                contentResolver.openInputStream(entry.uri)?.use { input ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    val read = input.read(buffer)
+                                    if (read <= 0) "" else String(buffer, 0, read, Charsets.UTF_8)
+                                } ?: ""
+                            }.getOrDefault("")
+                        }
+                        MaterialAlertDialogBuilder(this@FilesActivity)
+                            .setTitle(entry.name)
+                            .setMessage(text.ifEmpty { getString(R.string.files_empty) })
+                            .setPositiveButton(R.string.help_close, null)
+                            .show()
+                    }
+                } else {
+                    openWith(entry)
+                }
+            }
+            else -> toast(getString(R.string.files_preview_unsupported))
+        }
+    }
+
+    private fun sendViaWaveShare(docs: List<Entry>) {
+        val files = docs.filter { !it.isDirectory }
+        if (files.isEmpty()) {
+            toast(getString(R.string.files_failed, "폴더는 먼저 압축해 주세요"))
+            return
+        }
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_SEND_MULTIPLE
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { it.uri }))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(intent)
+    }
+
+    private fun shareDocs(docs: List<Entry>) {
+        val files = docs.filter { !it.isDirectory }
+        if (files.isEmpty()) {
+            toast(getString(R.string.files_failed, "폴더는 먼저 압축해 주세요"))
+            return
+        }
+        val intent = if (files.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mimeOf(files[0])
+                putExtra(Intent.EXTRA_STREAM, files[0].uri)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map { it.uri }))
+            }
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(intent, getString(R.string.files_action_share))) }
+            .onFailure { toast(getString(R.string.files_no_app)) }
+    }
+
+    private fun setClipboard(docs: List<Entry>, cut: Boolean) {
+        clipboard = docs
+        clipboardCut = cut
+        if (mode == Mode.BROWSE) binding.btnPaste.visibility = View.VISIBLE
+        toast(
+            getString(
+                if (cut) R.string.files_cut_ready else R.string.files_clipboard_ready,
+                docs.size
+            )
+        )
+        selected.clear()
+        renderSelection()
+        notifyAdapters()
+    }
+
+    private fun promptConflictPolicy(onChosen: (ConflictPolicy) -> Unit) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_conflict_title)
+            .setItems(
+                arrayOf(
+                    getString(R.string.files_conflict_rename),
+                    getString(R.string.files_conflict_skip),
+                    getString(R.string.files_conflict_overwrite)
+                )
+            ) { _, idx ->
+                onChosen(
+                    when (idx) {
+                        1 -> ConflictPolicy.SKIP
+                        2 -> ConflictPolicy.OVERWRITE
+                        else -> ConflictPolicy.RENAME
+                    }
+                )
+            }
+            .show()
+    }
+
+    private fun paste(policy: ConflictPolicy) {
+        val dest = currentDir() ?: return
+        val sources = clipboard
+        val cut = clipboardCut
+        if (sources.isEmpty()) return
+        val destKey = dest.uri.toString()
+        if (sources.any { destKey.startsWith(it.uri.toString()) }) {
+            toast(getString(R.string.files_failed, "폴더를 자기 안에 붙여넣을 수 없어요"))
+            return
+        }
+        runWork {
+            var ok = 0
+            for (entry in sources) {
+                val src = docFrom(entry.uri) ?: continue
+                if (copyInto(src, dest, policy)) {
+                    ok++
+                    if (cut) deleteRecursive(src)
+                }
+            }
+            ok
+        }
+        clipboard = emptyList()
+        clipboardCut = false
+    }
+
+    private fun promptRename(entry: Entry) {
+        val input = EditText(this).apply {
+            setText(entry.name)
+            setSelection(text.length)
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                val newName = FileNames.sanitizeNewName(input.text.toString())
+                if (newName.isEmpty() || newName == entry.name) return@setPositiveButton
+                runWork { if (renameEntry(entry, newName)) 1 else 0 }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun promptBatchRename(docs: List<Entry>) {
+        val input = EditText(this).apply {
+            hint = getString(R.string.files_batch_rename_hint)
+            setText("{name}_{n}")
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_batch_rename_title)
+            .setMessage(R.string.files_batch_rename_hint)
+            .setView(input)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                val pattern = input.text.toString().trim()
+                if (pattern.isEmpty()) return@setPositiveButton
+                val pad = if (docs.size >= 100) 3 else if (docs.size >= 10) 2 else 0
+                runWork {
+                    var ok = 0
+                    docs.forEachIndexed { index, entry ->
+                        val newName = FileNames.batchRenameName(pattern, entry.name, index + 1, pad)
+                        if (newName.isNotEmpty() && newName != entry.name &&
+                            renameEntry(entry, newName)
+                        ) ok++
+                    }
+                    ok
+                }
+                selected.clear()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun renameEntry(entry: Entry, newName: String): Boolean = runCatching {
+        val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
+        renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
+    }.getOrDefault(false)
+
+    private fun promptNewFolder() {
+        val dest = currentDir()
+        if (dest == null || mode != Mode.BROWSE) {
+            if (rootUri == null) rootPicker.launch(null)
+            else {
+                mode = Mode.BROWSE
+                if (stack.isEmpty()) rootUri?.let { stack.addLast(it) }
+                refresh()
+            }
+            return
+        }
+        val input = EditText(this).apply {
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_new_folder_title)
+            .setView(input)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                val raw = FileNames.sanitizeNewName(input.text.toString())
+                if (raw.isEmpty()) return@setPositiveButton
+                runWork {
+                    val name = FileNames.uniqueName(existingNames(dest), raw)
+                    if (dest.createDirectory(name) != null) 1 else 0
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun confirmDelete(docs: List<Entry>) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_delete_title)
+            .setMessage(
+                getString(R.string.files_delete_message, docs.size) + "\n" +
+                    getString(R.string.files_delete_choice)
+            )
+            .setPositiveButton(R.string.files_action_delete) { _, _ ->
+                runWork {
+                    var ok = 0
+                    for (entry in docs) {
+                        val done = if (mode == Mode.TRASH && entry.trashId != null) {
+                            deleteTrashItem(entry.trashId)
+                        } else {
+                            docFrom(entry.uri)?.let { deleteRecursive(it) } == true
+                        }
+                        if (done) ok++
+                    }
+                    ok
+                }
+                selected.clear()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showInfo(entry: Entry) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_info_title)
+            .setMessage(
+                getString(
+                    R.string.files_info_body2,
+                    entry.name,
+                    entry.path.ifEmpty { entry.uri.toString() },
+                    if (entry.isDirectory) getString(R.string.files_folder_meta)
+                    else mimeOf(entry),
+                    if (entry.isDirectory) "-" else FileNames.formatSize(entry.size),
+                    formatDate(entry.modified)
+                )
+            )
+            .setPositiveButton(R.string.help_close, null)
+            .show()
+    }
+
+    private fun showFolderSize(entry: Entry) {
+        runWork {
+            var files = 0
+            var folders = 0
+            var bytes = 0L
+            fun walk(doc: DocumentFile) {
+                for (child in doc.listFiles()) {
+                    if (child.isDirectory) {
+                        folders++
+                        walk(child)
+                    } else {
+                        files++
+                        bytes += child.length().coerceAtLeast(0)
+                    }
+                }
+            }
+            docFrom(entry.uri)?.let { walk(it) }
+            withContext(Dispatchers.Main) {
+                MaterialAlertDialogBuilder(this@FilesActivity)
+                    .setTitle(R.string.files_action_folder_size)
+                    .setMessage(
+                        getString(
+                            R.string.files_folder_size_body,
+                            entry.name, files, folders, FileNames.formatSize(bytes)
+                        )
+                    )
+                    .setPositiveButton(R.string.help_close, null)
+                    .show()
+            }
+            1
+        }
+    }
+
+    // ---- Archives (ZIP today; handler seam for future formats) ----
+
+    /** Archive format seam: add a handler per format without touching UI. */
+    private interface ArchiveHandler {
+        fun canHandle(name: String): Boolean
+    }
+
+    private object ZipArchiveHandler : ArchiveHandler {
+        override fun canHandle(name: String): Boolean =
+            FileNames.extensionOf(name) in setOf("zip", "jar", "apk")
+    }
+
+    private val archiveHandlers: List<ArchiveHandler> = listOf(ZipArchiveHandler)
+
+    private fun compress(docs: List<Entry>) {
+        val dest = currentDir()
+        if (dest == null || mode != Mode.BROWSE) {
+            toast(getString(R.string.files_failed, "압축할 폴더로 먼저 이동해 주세요"))
+            return
+        }
+        runWork {
+            val base = if (docs.size == 1) {
+                FileNames.baseNameOf(docs[0].name).ifEmpty { "archive" }
+            } else "WaveShare"
+            val zipName = FileNames.uniqueName(existingNames(dest), "$base.zip")
+            val zipFile = dest.createFile("application/zip", zipName) ?: return@runWork 0
+            val out = contentResolver.openOutputStream(zipFile.uri) ?: return@runWork 0
+            ZipOutputStream(out.buffered()).use { zip ->
+                for (entry in docs) docFrom(entry.uri)?.let { addToZip(zip, it, entry.name) }
+            }
+            1
+        }
+        selected.clear()
+    }
+
+    private fun addToZip(zip: ZipOutputStream, doc: DocumentFile, path: String) {
+        if (doc.isDirectory) {
+            zip.putNextEntry(ZipEntry("$path/"))
+            zip.closeEntry()
+            for (child in doc.listFiles()) {
+                addToZip(zip, child, "$path/${child.name ?: "file"}")
+            }
+        } else {
+            zip.putNextEntry(ZipEntry(path))
+            contentResolver.openInputStream(doc.uri)?.use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
+    }
+
+    private fun extract(entry: Entry) {
+        if (archiveHandlers.none { it.canHandle(entry.name) }) {
+            toast(getString(R.string.files_preview_unsupported))
+            return
+        }
+        val dest = currentDir()
+        if (dest == null || mode != Mode.BROWSE) {
+            toast(getString(R.string.files_failed, "풀 폴더로 먼저 이동해 주세요"))
+            return
+        }
+        runWork {
+            val folderName = FileNames.uniqueName(
+                existingNames(dest),
+                FileNames.baseNameOf(entry.name).ifEmpty { "archive" }
+            )
+            val folder = dest.createDirectory(folderName) ?: return@runWork 0
+            extractZipInto(entry.uri, folder, onlyEntry = null)
+        }
+    }
+
+    private fun extractZipEntry(entry: Entry) {
+        val source = zipSource ?: return
+        val dest = currentDir()
+        if (dest == null) {
+            toast(getString(R.string.files_failed, "풀 폴더를 먼저 선택해 주세요"))
+            return
+        }
+        runWork { extractZipInto(source.uri, dest, onlyEntry = entry.zipEntry) }
+    }
+
+    private fun extractZipInto(source: Uri, folder: DocumentFile, onlyEntry: String?): Int {
+        var count = 0
+        var entriesSeen = 0
+        var totalBytes = 0L
+        val input = contentResolver.openInputStream(source) ?: return 0
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val zipEntry = zip.nextEntry ?: break
+                // ZIP-bomb guard: cap entry count and cumulative extracted bytes.
+                if (++entriesSeen > MAX_ZIP_ENTRIES) {
+                    throw IllegalStateException(getString(R.string.files_zip_too_large))
+                }
+                if (onlyEntry != null && zipEntry.name != onlyEntry) {
+                    zip.closeEntry()
+                    continue
+                }
+                val segments = FileNames.safeZipEntrySegments(zipEntry.name)
+                if (segments == null) {
+                    zip.closeEntry()
+                    continue // zip-slip attempt: skip the entry entirely
+                }
+                val leafSegments = if (onlyEntry != null) listOf(segments.last()) else segments
+                var dir = folder
+                var ok = true
+                for (segment in leafSegments.dropLast(1)) {
+                    dir = dir.findFile(segment)?.takeIf { it.isDirectory }
+                        ?: dir.createDirectory(segment)
+                        ?: run { ok = false; dir }
+                    if (!ok) break
+                }
+                if (ok && !zipEntry.isDirectory) {
+                    val leaf = FileNames.uniqueName(existingNames(dir), leafSegments.last())
+                    val file = dir.createFile("application/octet-stream", leaf)
+                    if (file != null) {
+                        var overflow = false
+                        contentResolver.openOutputStream(file.uri)?.use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                                    overflow = true
+                                    break
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        if (overflow) {
+                            file.delete()
+                            throw IllegalStateException(getString(R.string.files_zip_too_large))
+                        }
+                        count++
+                    }
+                }
+                zip.closeEntry()
+            }
+        }
+        return count
+    }
+
+    // ---- Favorites & recent (prefs JSON) ----
+
+    private fun jsonList(key: String): JSONArray = runCatching {
+        JSONArray(prefs().getString(key, "[]") ?: "[]")
+    }.getOrDefault(JSONArray())
+
+    private fun saveJsonList(key: String, array: JSONArray) {
+        prefs().edit().putString(key, array.toString()).apply()
+    }
+
+    private fun entryJson(entry: Entry): JSONObject = JSONObject()
+        .put("uri", entry.uri.toString())
+        .put("name", entry.name)
+        .put("dir", entry.isDirectory)
+        .put("size", entry.size)
+        .put("modified", entry.modified)
+        .put("mime", entry.mime ?: JSONObject.NULL)
+        .put("path", entry.path)
+
+    private fun entryFromJson(obj: JSONObject): Entry? {
+        val uri = obj.optString("uri").takeIf { it.isNotEmpty() } ?: return null
+        return Entry(
+            uri = Uri.parse(uri),
+            name = obj.optString("name"),
+            isDirectory = obj.optBoolean("dir"),
+            size = obj.optLong("size"),
+            modified = obj.optLong("modified"),
+            mime = if (obj.isNull("mime")) null else obj.optString("mime"),
+            path = obj.optString("path")
+        )
+    }
+
+    private fun favoriteEntries(): List<Entry> {
+        val array = jsonList(KEY_FAVORITES)
+        return (0 until array.length()).mapNotNull { entryFromJson(array.optJSONObject(it) ?: return@mapNotNull null) }
+    }
+
+    private fun isFavorite(uri: Uri): Boolean =
+        favoriteEntries().any { it.uri == uri }
+
+    private fun toggleFavorite(entry: Entry) {
+        val current = favoriteEntries()
+        val next = if (current.any { it.uri == entry.uri }) {
+            current.filter { it.uri != entry.uri }
+        } else {
+            current + entry
+        }
+        val array = JSONArray()
+        next.forEach { array.put(entryJson(it)) }
+        saveJsonList(KEY_FAVORITES, array)
+        toast(getString(R.string.files_done))
+        if (mode == Mode.FAVORITES) refresh()
+    }
+
+    private fun recentEntries(): List<Entry> {
+        val array = jsonList(KEY_RECENT)
+        return (0 until array.length()).mapNotNull { entryFromJson(array.optJSONObject(it) ?: return@mapNotNull null) }
+    }
+
+    private fun recordRecent(entry: Entry) {
+        if (entry.isDirectory) return
+        val next = (listOf(entry) + recentEntries().filter { it.uri != entry.uri }).take(50)
+        val array = JSONArray()
+        next.forEach { array.put(entryJson(it)) }
+        saveJsonList(KEY_RECENT, array)
+    }
+
+    // ---- Trash (app-specific storage; uninstall empties it) ----
+
+    private fun trashDir(): File =
+        File(getExternalFilesDir(null) ?: filesDir, "trash").apply { mkdirs() }
+
+    private fun trashEntries(): List<Entry> {
+        val array = jsonList(KEY_TRASH)
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            Entry(
+                uri = Uri.parse("trash://$id"),
+                name = obj.optString("name"),
+                isDirectory = obj.optBoolean("dir"),
+                size = obj.optLong("size"),
+                modified = obj.optLong("deletedAt"),
+                mime = if (obj.isNull("mime")) null else obj.optString("mime"),
+                path = obj.optString("origPath"),
+                trashId = id
+            )
+        }
+    }
+
+    private fun moveToTrash(docs: List<Entry>) {
+        runWork {
+            var ok = 0
+            val array = jsonList(KEY_TRASH)
+            for (entry in docs) {
+                val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
+                val target = File(trashDir(), id)
+                val copied = runCatching {
+                    docFrom(entry.uri)?.let { copyDocToFile(it, target) } == true
+                }.getOrDefault(false)
+                if (copied && docFrom(entry.uri)?.let { deleteRecursive(it) } == true) {
+                    array.put(
+                        JSONObject()
+                            .put("id", id)
+                            .put("name", entry.name)
+                            .put("dir", entry.isDirectory)
+                            .put("size", entry.size)
+                            .put("mime", entry.mime ?: JSONObject.NULL)
+                            .put("origPath", entry.path.ifEmpty { entry.uri.toString() })
+                            .put("deletedAt", System.currentTimeMillis())
+                    )
+                    ok++
+                } else {
+                    target.deleteRecursively()
+                }
+            }
+            saveJsonList(KEY_TRASH, array)
+            ok
+        }
+        selected.clear()
+    }
+
+    private fun copyDocToFile(doc: DocumentFile, target: File): Boolean {
+        return if (doc.isDirectory) {
+            target.mkdirs()
+            doc.listFiles().all { child ->
+                copyDocToFile(child, File(target, child.name ?: "file"))
+            }
+        } else {
+            val input = contentResolver.openInputStream(doc.uri) ?: return false
+            input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
+            true
+        }
+    }
+
+    private fun restoreFromTrash(docs: List<Entry>) {
+        val dest = currentDir()
+        if (dest == null) {
+            toast(getString(R.string.files_failed, "복원할 폴더를 먼저 선택해 주세요"))
+            return
+        }
+        runWork {
+            var ok = 0
+            for (entry in docs) {
+                val id = entry.trashId ?: continue
+                val source = File(trashDir(), id)
+                if (!source.exists()) continue
+                if (copyFileInto(source, entry.name, entry.mime, dest)) {
+                    deleteTrashItem(id)
+                    ok++
+                }
+            }
+            ok
+        }
+        selected.clear()
+    }
+
+    private fun copyFileInto(
+        source: File,
+        name: String,
+        mime: String?,
+        destDir: DocumentFile
+    ): Boolean {
+        val unique = FileNames.uniqueName(existingNames(destDir), name)
+        return if (source.isDirectory) {
+            val newDir = destDir.createDirectory(unique) ?: return false
+            source.listFiles()?.all { child ->
+                copyFileInto(child, child.name, null, newDir)
+            } ?: true
+        } else {
+            val newFile = destDir.createFile(mime ?: "application/octet-stream", unique)
+                ?: return false
+            val output = contentResolver.openOutputStream(newFile.uri) ?: return false
+            source.inputStream().use { i -> output.use { o -> i.copyTo(o) } }
+            true
+        }
+    }
+
+    private fun deleteTrashItem(id: String): Boolean {
+        val removed = File(trashDir(), id).deleteRecursively()
+        val array = jsonList(KEY_TRASH)
+        val next = JSONArray()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            if (obj.optString("id") != id) next.put(obj)
+        }
+        saveJsonList(KEY_TRASH, next)
+        return removed
+    }
+
+    private fun confirmEmptyTrash() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_action_empty_trash)
+            .setMessage(getString(R.string.files_delete_message, trashEntries().size))
+            .setPositiveButton(R.string.files_action_delete) { _, _ ->
+                runWork {
+                    val ids = trashEntries().mapNotNull { it.trashId }
+                    var ok = 0
+                    for (id in ids) if (deleteTrashItem(id)) ok++
+                    ok
+                }
+                selected.clear()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    // ---- SAF helpers (call on IO dispatcher) ----
+
+    private fun existingNames(dir: DocumentFile): List<String> =
+        dir.listFiles().mapNotNull { it.name }
+
+    private fun copyInto(
+        src: DocumentFile,
+        destDir: DocumentFile,
+        policy: ConflictPolicy
+    ): Boolean {
+        val desired = src.name ?: "file"
+        val name = resolveConflictName(existingNames(destDir), desired, policy)
+            ?: return false // SKIP
+        if (policy == ConflictPolicy.OVERWRITE) {
+            destDir.findFile(name)?.let { deleteRecursive(it) }
+        }
+        return if (src.isDirectory) {
+            val newDir = destDir.createDirectory(name) ?: return false
+            src.listFiles().all { copyInto(it, newDir, policy) }
+        } else {
+            val newFile = destDir.createFile(src.type ?: "application/octet-stream", name)
+                ?: return false
+            val input = contentResolver.openInputStream(src.uri) ?: return false
+            val output = contentResolver.openOutputStream(newFile.uri) ?: return false
+            input.use { i -> output.use { o -> i.copyTo(o) } }
+            true
+        }
+    }
+
+    private fun deleteRecursive(doc: DocumentFile): Boolean {
+        if (doc.isDirectory) {
+            doc.listFiles().forEach { deleteRecursive(it) }
+        }
+        return runCatching { doc.delete() }.getOrDefault(false)
+    }
+
+    /** Runs [work] on IO with a progress dialog, then refreshes the list. */
+    private fun runWork(work: suspend () -> Int) {
+        val progress = ProgressBar(this).apply {
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_working)
+            .setView(progress)
+            .setCancelable(false)
+            .show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { work() } }
+            dialog.dismiss()
+            result.onSuccess { count ->
+                if (count > 0) toast(getString(R.string.files_done))
+                else toast(getString(R.string.files_failed, ""))
+            }.onFailure {
+                toast(getString(R.string.files_failed, it.message ?: ""))
+            }
+            refresh()
+        }
+    }
+
+    companion object {
+        private const val MAX_ZIP_ENTRIES = 10_000
+        private const val MAX_ZIP_TOTAL_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB
+        private const val PREFS = "waveshare_files"
+        private const val KEY_ROOT = "files_root_uri"
+        private const val KEY_SORT = "files_sort"
+        private const val KEY_SORT_ASC = "files_sort_asc"
+        private const val KEY_HIDDEN = "files_show_hidden"
+        private const val KEY_EXT = "files_show_extension"
+        private const val KEY_GROUP = "files_group_date"
+        private const val KEY_GRID = "files_grid_view"
+        private const val KEY_FAVORITES = "files_favorites"
+        private const val KEY_RECENT = "files_recent"
+        private const val KEY_TRASH = "files_trash"
+        private const val STATE_STACK = "state_stack"
+        private const val STATE_SELECTED = "state_selected"
+        private const val STATE_QUERY = "state_query"
+        private const val STATE_MODE = "state_mode"
+        private const val STATE_CATEGORY = "state_category"
+    }
+}
