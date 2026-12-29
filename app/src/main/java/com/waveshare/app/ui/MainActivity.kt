@@ -45,6 +45,7 @@ import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.databinding.ItemRecentFileBinding
+import com.waveshare.app.databinding.ViewUpdateSettingBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
@@ -54,6 +55,9 @@ import com.waveshare.app.storage.TransferHistoryStore
 import com.waveshare.app.storage.TransferRecord
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
+import com.waveshare.app.update.UpdateCheck
+import com.waveshare.app.update.UpdateDownload
+import com.waveshare.app.update.UpdateSheet
 import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.FileMetadataFormat
@@ -252,6 +256,17 @@ class MainActivity : AppCompatActivity() {
             !prefs.getBoolean(KEY_HELP_DISMISSED, false)
         ) {
             showHelpDialog(firstRun = true)
+        }
+
+        // Silent in-app update check: at most once per 12h on launch, network errors ignored.
+        if (savedInstanceState == null) {
+            val version = UpdateCheck.installedVersion(this)
+            lifecycleScope.launch(Dispatchers.IO) { UpdateDownload.clean(this@MainActivity, version) }
+            val updatePrefs = getSharedPreferences(UpdateCheck.PREFS_NAME, MODE_PRIVATE)
+            UpdateCheck.checkIfDue(updatePrefs, lifecycleScope, version, korean = wantsKorean()) { release ->
+                UpdateCheck.told(updatePrefs, release)
+                if (!isFinishing && !isDestroyed) UpdateSheet.show(this, release, updatePrefs)
+            }
         }
     }
 
@@ -1056,6 +1071,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettingsDialog() {
         val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        val updatePrefs = getSharedPreferences(UpdateCheck.PREFS_NAME, MODE_PRIVATE)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
@@ -1067,11 +1083,28 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(aliasInput)
 
-        val versionName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrDefault("0.8.0")
+        val updateRow = ViewUpdateSettingBinding.inflate(layoutInflater, container, false)
+        container.addView(updateRow.root)
 
-        MaterialAlertDialogBuilder(this)
+        val versionName = UpdateCheck.installedVersion(this)
+        updateRow.txtUpdateCurrent.text = getString(R.string.settings_update_current, versionName)
+
+        fun renderUpdateState() {
+            val state = UpdateCheck.state(updatePrefs)
+            updateRow.txtUpdateState.text = when {
+                state.answeredAt <= 0L -> getString(R.string.settings_update_state_never)
+                state.skipped != null && state.latest == state.skipped ->
+                    getString(R.string.settings_update_state_skipped, state.latest)
+                state.latest != null && UpdateCheck.compare(state.latest, versionName) > 0 ->
+                    getString(R.string.settings_update_state_newer, state.latest)
+                state.latest != null ->
+                    getString(R.string.settings_update_state_latest, formatCheckTime(state.answeredAt))
+                else -> getString(R.string.settings_update_state_never)
+            }
+        }
+        renderUpdateState()
+
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.dialog_settings_title, versionName))
             .setView(container)
             .setNegativeButton(R.string.action_cancel, null)
@@ -1082,8 +1115,43 @@ class MainActivity : AppCompatActivity() {
                     .apply()
                 Toast.makeText(this, R.string.toast_settings_saved, Toast.LENGTH_SHORT).show()
             }
-            .show()
+            .create()
+
+        updateRow.btnCheckUpdate.setOnClickListener {
+            updateRow.btnCheckUpdate.isEnabled = false
+            updateRow.txtUpdateState.text = getString(R.string.settings_update_checking)
+            UpdateCheck.checkNow(updatePrefs, lifecycleScope, versionName, korean = wantsKorean()) { result ->
+                updateRow.btnCheckUpdate.isEnabled = true
+                renderUpdateState()
+                when (result) {
+                    is UpdateCheck.Result.Newer -> {
+                        UpdateCheck.told(updatePrefs, result.release)
+                        if (!isFinishing && !isDestroyed) {
+                            UpdateSheet.show(this, result.release, updatePrefs) { renderUpdateState() }
+                        }
+                    }
+                    UpdateCheck.Result.Latest -> Toast.makeText(
+                        this,
+                        getString(R.string.update_check_latest, versionName),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    UpdateCheck.Result.Failed -> Toast.makeText(
+                        this,
+                        R.string.update_check_failed,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        dialog.show()
     }
+
+    private fun formatCheckTime(millis: Long): String =
+        SimpleDateFormat("M월 d일 HH:mm", Locale.getDefault()).format(Date(millis))
+
+    /** Korean release notes when the device language is Korean (the app's own copy is Korean). */
+    private fun wantsKorean(): Boolean = Locale.getDefault().language == "ko"
 
     private fun showExitConfirmDialog() {
         MaterialAlertDialogBuilder(this)
