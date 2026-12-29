@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="?android:attr/colorBackground"
+    android:fitsSystemWindows="true"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="20dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -84,8 +86,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_recent" />
 
                 <com.google.android.material.button.MaterialButton
@@ -93,8 +97,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_image" />
 
                 <com.google.android.material.button.MaterialButton
@@ -102,8 +108,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_video" />
 
                 <com.google.android.material.button.MaterialButton
@@ -111,8 +119,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_audio" />
 
                 <com.google.android.material.button.MaterialButton
@@ -120,8 +130,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_document" />
 
                 <com.google.android.material.button.MaterialButton
@@ -129,8 +141,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_cat_download" />
 
                 <com.google.android.material.button.MaterialButton
@@ -138,8 +152,10 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:minHeight="48dp"
+                    android:layout_marginEnd="8dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_favorites" />
 
                 <com.google.android.material.button.MaterialButton
@@ -147,7 +163,9 @@
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:minHeight="48dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="18dp"
+                    app:cornerRadius="999dp"
                     android:text="@string/files_trash" />
             </LinearLayout>
         </HorizontalScrollView>
@@ -157,8 +175,10 @@
         android:id="@+id/editFilesSearch"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_search_field"
         android:hint="@string/files_search_hint"
+        android:paddingHorizontal="18dp"
         android:importantForAutofill="no"
         android:inputType="text"
         android:minHeight="48dp"
