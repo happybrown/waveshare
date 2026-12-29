@@ -305,4 +305,16 @@ class TransferLoopbackTest {
         exec.shutdownNow()
         tempDir.deleteRecursively()
     }
+
+    @Test
+    fun computeSha256AndSizeCountsExactBytes() {
+        val payload = ByteArray(150 * 1024) { (it % 251).toByte() }
+        val (sha, size) = TransferProtocol.computeSha256AndSize(ByteArrayInputStream(payload))
+        assertEquals(payload.size.toLong(), size)
+        assertEquals(TransferProtocol.computeSha256(ByteArrayInputStream(payload)), sha)
+
+        val (emptySha, emptySize) = TransferProtocol.computeSha256AndSize(ByteArrayInputStream(ByteArray(0)))
+        assertEquals(0L, emptySize)
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", emptySha)
+    }
 }
