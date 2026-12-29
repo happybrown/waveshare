@@ -2708,7 +2708,7 @@ class FilesActivity : AppCompatActivity() {
                 if (!dir.exists()) dir.mkdirs()
             }
         } else if (destDoc != null) {
-            var dir = destDoc
+            var dir: DocumentFile = destDoc
             for (segment in segments) {
                 val existing = dir.findFile(segment)
                 dir = when {
@@ -2762,7 +2762,7 @@ class FilesActivity : AppCompatActivity() {
             return true
         }
         if (destDoc != null) {
-            var dir = destDoc
+            var dir: DocumentFile = destDoc
             for (segment in parentSegments) {
                 val existing = dir.findFile(segment)
                 dir = when {
