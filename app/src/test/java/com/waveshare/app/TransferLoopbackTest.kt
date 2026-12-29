@@ -18,6 +18,15 @@ import java.util.concurrent.atomic.AtomicReference
 class TransferLoopbackTest {
 
     @Test
+    fun sha256AndSizeCountsActualBytes() {
+        val payload = ByteArray(70_001) { (it and 0xFF).toByte() }
+        val (sha, size) = TransferProtocol.computeSha256AndSize(ByteArrayInputStream(payload))
+        assertEquals(payload.size.toLong(), size)
+        assertEquals(TransferProtocol.computeSha256(ByteArrayInputStream(payload)), sha)
+        assertEquals(0L, TransferProtocol.computeSha256AndSize(ByteArrayInputStream(ByteArray(0))).second)
+    }
+
+    @Test
     fun encryptedLoopbackTransferCommitsVerifiedFile() {
         val tempDir = Files.createTempDirectory("waveshare-test-").toFile()
         val payload = ByteArray(150_000) { i -> ((i * 31) and 0xFF).toByte() }

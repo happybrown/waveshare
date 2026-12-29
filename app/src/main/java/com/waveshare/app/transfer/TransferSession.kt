@@ -166,15 +166,25 @@ object TransferProtocol {
         runCatching { partMetaFile(partFile).delete() }
     }
 
-    fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String {
+    fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String =
+        computeSha256AndSize(input, bufferSize).first
+
+    /**
+     * Hash and byte count in one pass. Senders must use the counted size:
+     * some content providers report no SIZE (or a wrong one), and declaring
+     * size 0 makes the receiver fail verification for a non-empty file.
+     */
+    fun computeSha256AndSize(input: InputStream, bufferSize: Int = 64 * 1024): Pair<String, Long> {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(bufferSize)
+        var total = 0L
         while (true) {
             val read = input.read(buf)
             if (read <= 0) break
             digest.update(buf, 0, read)
+            total += read
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().joinToString("") { "%02x".format(it) } to total
     }
 
     private fun writeEncrypted(
