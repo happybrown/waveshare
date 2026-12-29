@@ -1,0 +1,578 @@
+package com.waveshare.app.transfer
+
+import com.waveshare.app.protocol.FrameCodec
+import com.waveshare.app.security.EncryptedFrame
+import com.waveshare.app.security.LanCrypto
+import com.waveshare.app.security.LanSessionCipher
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+
+data class FileItemMeta(
+    val name: String,
+    val size: Long,
+    val sha256: String,
+    val mimeType: String = "application/octet-stream"
+) {
+    val isDangerous: Boolean get() = FrameCodec.isPotentiallyDangerousFile(name)
+}
+
+data class IncomingPairRequest(
+    val senderName: String,
+    val sasCode: String,
+    val files: List<FileItemMeta>,
+    val totalBytes: Long
+)
+
+data class TransferProgress(
+    val active: Boolean,
+    val direction: String, // "SEND" or "RECV"
+    val fileName: String,
+    val transferredBytes: Long,
+    val totalBytes: Long,
+    val speedBytesPerSec: Long,
+    val statusText: String
+)
+
+/**
+ * Full M2 encrypted TCP transfer protocol:
+ * HELLO(ECDH P-256 + salt) -> AES-256-GCM directional session -> PAIR_REQ/ACCEPT(6-digit SAS)
+ * -> FILE_META (cross-checked against PAIR_REQ) -> FILE_READY(sha256-scoped resume offset)
+ * -> FILE_CHUNK stream (capped to declared size) -> SHA-256 verify -> atomic commit -> FILE_ACK
+ */
+object TransferProtocol {
+
+    private const val B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    private const val MAX_FILE_COUNT = 1000
+    private const val MAX_FILE_BYTES = 20L * 1024 * 1024 * 1024 // 20 GB safety cap
+    internal const val MAX_CHUNK_BYTES = 1024 * 1024 // 1 MB (comfortably below 2 MB frame cap)
+    private const val TRANSFER_IO_TIMEOUT_MS = 30_000
+    private const val PAIR_WAIT_TIMEOUT_MS = 75_000 // > 60s receiver prompt timeout
+    private val MIME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}\$")
+
+    internal fun sanitizeMimeType(raw: String?): String {
+        val candidate = raw?.trim().orEmpty()
+        return if (MIME_REGEX.matches(candidate)) candidate else "application/octet-stream"
+    }
+
+    internal fun encodeB64(bytes: ByteArray): String {
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xFF else 0
+            sb.append(B64_CHARS[b0 ushr 2])
+            sb.append(B64_CHARS[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            sb.append(if (i + 1 < bytes.size) B64_CHARS[((b1 and 0x0F) shl 2) or (b2 ushr 6)] else '=')
+            sb.append(if (i + 2 < bytes.size) B64_CHARS[b2 and 0x3F] else '=')
+            i += 3
+        }
+        return sb.toString()
+    }
+
+    internal fun decodeB64(s: String): ByteArray {
+        val clean = s.filterNot { it == '\n' || it == '\r' || it == ' ' }
+        require(clean.length % 4 == 0) { "Invalid Base64 length: ${clean.length}" }
+        if (clean.isEmpty()) return ByteArray(0)
+
+        val out = ByteArray((clean.length / 4) * 3)
+        var outLen = 0
+        var i = 0
+        while (i < clean.length) {
+            val ch0 = clean[i]
+            val ch1 = clean[i + 1]
+            val ch2 = clean[i + 2]
+            val ch3 = clean[i + 3]
+
+            val c0 = B64_CHARS.indexOf(ch0)
+            val c1 = B64_CHARS.indexOf(ch1)
+            require(c0 >= 0 && c1 >= 0) { "Invalid Base64 character at index $i" }
+
+            val isPad2 = ch2 == '='
+            val isPad3 = ch3 == '='
+            if (isPad2 && !isPad3) throw IllegalArgumentException("Invalid Base64 padding at index $i")
+            if ((isPad2 || isPad3) && i + 4 < clean.length) {
+                throw IllegalArgumentException("Padding only allowed in final Base64 block")
+            }
+
+            val c2 = if (isPad2) 0 else B64_CHARS.indexOf(ch2)
+            val c3 = if (isPad3) 0 else B64_CHARS.indexOf(ch3)
+            require(c2 >= 0 && c3 >= 0) { "Invalid Base64 character at index $i" }
+
+            out[outLen++] = ((c0 shl 2) or (c1 ushr 4)).toByte()
+            if (!isPad2) out[outLen++] = (((c1 and 0x0F) shl 4) or (c2 ushr 2)).toByte()
+            if (!isPad3) out[outLen++] = (((c2 and 0x03) shl 6) or c3).toByte()
+            i += 4
+        }
+        return out.copyOf(outLen)
+    }
+
+    /**
+     * Scopes `.part` filename by the first 12 hex chars of SHA-256 so two different files
+     * with the same name never corrupt each other during resume.
+     */
+    internal fun partFileName(safeName: String, expectedSha256: String): String {
+        val tag = expectedSha256.lowercase().filter { it in '0'..'9' || it in 'a'..'f' }.take(12)
+            .ifEmpty { "nosha" }
+        return ".$safeName.$tag.part"
+    }
+
+    fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(bufferSize)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            digest.update(buf, 0, read)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeEncrypted(
+        out: DataOutputStream,
+        cipher: LanSessionCipher,
+        type: Byte,
+        payload: ByteArray
+    ) {
+        val enc = cipher.encrypt(payload, type)
+        FrameCodec.writeFrame(out, enc.frameType, enc.seq, enc.ciphertext)
+    }
+
+    private fun readEncrypted(
+        input: DataInputStream,
+        cipher: LanSessionCipher
+    ): Pair<Byte, ByteArray> {
+        val wire = FrameCodec.readFrame(input)
+        val plain = cipher.decrypt(
+            EncryptedFrame(seq = wire.seq, frameType = wire.type, ciphertext = wire.payload)
+        )
+        return wire.type to plain
+    }
+
+    fun sendFiles(
+        host: String,
+        port: Int,
+        senderName: String,
+        files: List<Pair<FileItemMeta, () -> InputStream>>,
+        chunkBytes: Int = 64 * 1024,
+        connectTimeoutMs: Int = 8000,
+        onSasReady: (String) -> Unit = {},
+        onProgress: (TransferProgress) -> Unit = {}
+    ): Boolean {
+        require(files.isNotEmpty()) { "No files to send" }
+        val safeChunkBytes = chunkBytes.coerceIn(4 * 1024, MAX_CHUNK_BYTES)
+        val socket = Socket()
+        socket.tcpNoDelay = true
+        socket.keepAlive = true
+        socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+        socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
+
+        return socket.use { s ->
+            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+            val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+
+            // 1. Plain HELLO with ephemeral ECDH P-256 public key + random salt
+            val ownKeys = LanCrypto.generateEcKeyPair()
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val helloOut = JSONObject().apply {
+                put("pub", encodeB64(ownKeys.public.encoded))
+                put("salt", encodeB64(salt))
+                put("name", senderName)
+            }
+            FrameCodec.writeFrame(out, FrameCodec.TYPE_HELLO, 0L, helloOut.toString().toByteArray(Charsets.UTF_8))
+
+            val peerHelloFrame = FrameCodec.readFrame(input)
+            require(peerHelloFrame.type == FrameCodec.TYPE_HELLO) { "Expected HELLO from receiver" }
+            val peerHello = JSONObject(String(peerHelloFrame.payload, Charsets.UTF_8))
+            val peerPubBytes = decodeB64(peerHello.getString("pub"))
+            val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
+
+            val sas = LanCrypto.deriveSasCode(ownKeys.public.encoded, peerPubBytes, salt)
+            onSasReady(sas)
+
+            val shared = LanCrypto.deriveSharedSecret(ownKeys, peerPub)
+            val (s2rKey, r2sKey) = LanCrypto.deriveDirectionalKeys(shared, salt)
+            val cipher = LanSessionCipher(sendKey = s2rKey, recvKey = r2sKey, roleSalt = LanCrypto.ROLE_SENDER)
+
+            cipher.use {
+                // 2. Encrypted PAIR_REQ
+                val filesArr = JSONArray()
+                var grandTotal = 0L
+                files.forEach { (meta, _) ->
+                    require(meta.size in 0..MAX_FILE_BYTES) { "Invalid file size: ${meta.size}" }
+                    grandTotal += meta.size
+                    filesArr.put(JSONObject().apply {
+                        put("name", meta.name)
+                        put("size", meta.size)
+                        put("sha256", meta.sha256)
+                        put("mime", meta.mimeType)
+                    })
+                }
+                val pairReq = JSONObject().apply {
+                    put("name", senderName)
+                    put("totalBytes", grandTotal)
+                    put("files", filesArr)
+                }
+                writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REQ, pairReq.toString().toByteArray(Charsets.UTF_8))
+
+                // Allow receiver up to 60s to tap Accept/Reject without premature sender timeout.
+                s.soTimeout = PAIR_WAIT_TIMEOUT_MS
+                val (respType, _) = readEncrypted(input, cipher)
+                s.soTimeout = TRANSFER_IO_TIMEOUT_MS
+                if (respType != FrameCodec.TYPE_PAIR_ACCEPT) {
+                    onProgress(TransferProgress(false, "SEND", "", 0, grandTotal, 0, "상대방이 거절했습니다."))
+                    return false
+                }
+
+                // 3. Stream each file with resume offset accurately reflected in progress
+                var totalSent = 0L
+                val startedAt = System.currentTimeMillis()
+                for ((meta, openStream) in files) {
+                    val metaJson = JSONObject().apply {
+                        put("name", meta.name)
+                        put("size", meta.size)
+                        put("sha256", meta.sha256)
+                    }
+                    writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_META, metaJson.toString().toByteArray(Charsets.UTF_8))
+
+                    val (readyType, readyBytes) = readEncrypted(input, cipher)
+                    require(readyType == FrameCodec.TYPE_FILE_READY) { "Expected FILE_READY" }
+                    val startOffset = JSONObject(String(readyBytes, Charsets.UTF_8))
+                        .optLong("offset", 0L)
+                        .coerceIn(0L, meta.size)
+
+                    totalSent += startOffset
+                    openStream().use { fis ->
+                        if (startOffset > 0) {
+                            var remaining = startOffset
+                            while (remaining > 0) {
+                                val skipped = fis.skip(remaining)
+                                if (skipped <= 0) {
+                                    if (fis.read() < 0) break
+                                    remaining--
+                                } else {
+                                    remaining -= skipped
+                                }
+                            }
+                        }
+                        val buf = ByteArray(safeChunkBytes)
+                        var sentForFile = startOffset
+                        while (true) {
+                            val read = fis.read(buf)
+                            if (read <= 0) break
+                            val chunk = if (read == buf.size) buf else buf.copyOf(read)
+                            writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_CHUNK, chunk)
+                            sentForFile += read
+                            totalSent += read
+                            val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
+                            onProgress(
+                                TransferProgress(
+                                    active = true,
+                                    direction = "SEND",
+                                    fileName = meta.name,
+                                    transferredBytes = totalSent.coerceAtMost(grandTotal),
+                                    totalBytes = grandTotal,
+                                    speedBytesPerSec = (totalSent / elapsedSec).toLong(),
+                                    statusText = "전송 중: ${meta.name}"
+                                )
+                            )
+                        }
+                        check(sentForFile == meta.size) {
+                            "Source stream shorter than declared size for ${meta.name}: $sentForFile < ${meta.size}"
+                        }
+                    }
+
+                    val (ackType, ackPayload) = readEncrypted(input, cipher)
+                    require(ackType == FrameCodec.TYPE_FILE_ACK) { "Expected FILE_ACK" }
+                    val ok = JSONObject(String(ackPayload, Charsets.UTF_8)).optBoolean("ok", false)
+                    if (!ok) {
+                        onProgress(TransferProgress(false, "SEND", meta.name, totalSent, grandTotal, 0, "검증 실패: ${meta.name}"))
+                        return false
+                    }
+                }
+
+                writeEncrypted(out, cipher, FrameCodec.TYPE_SESSION_DONE, "{}".toByteArray(Charsets.UTF_8))
+                onProgress(TransferProgress(false, "SEND", "", grandTotal, grandTotal, 0, "전송 완료 (${files.size}개)"))
+                true
+            }
+        }
+    }
+
+    /**
+     * Receiver side:
+     * - Cross-checks FILE_META against approved PAIR_REQ
+     * - Uses SHA-256-scoped `.part` files so same-name different-content files never mix
+     * - Rejects chunks overflowing declared size
+     * - Verifies SHA-256 before calling [onCommitFile] (which supports both File & SAF treeUri!)
+     */
+    fun handleIncomingConnection(
+        socket: Socket,
+        receiverName: String,
+        stagingDir: File,
+        onPairRequest: (IncomingPairRequest) -> Boolean,
+        onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit = { staged, safeName, _ ->
+            val finalFile = uniqueFile(stagingDir, safeName)
+            if (!staged.renameTo(finalFile)) {
+                staged.copyTo(finalFile, overwrite = true)
+                staged.delete()
+            }
+        },
+        onFileCommitted: (File) -> Unit = {},
+        onProgress: (TransferProgress) -> Unit = {}
+    ): Boolean {
+        if (!stagingDir.exists()) stagingDir.mkdirs()
+        socket.tcpNoDelay = true
+        socket.keepAlive = true
+        socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
+
+        return socket.use { s ->
+            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+            val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+
+            // 1. Plain HELLO
+            val peerHelloFrame = FrameCodec.readFrame(input)
+            require(peerHelloFrame.type == FrameCodec.TYPE_HELLO) { "Expected HELLO from sender" }
+            val peerHello = JSONObject(String(peerHelloFrame.payload, Charsets.UTF_8))
+            val peerPubBytes = decodeB64(peerHello.getString("pub"))
+            val salt = decodeB64(peerHello.getString("salt"))
+            require(salt.size in 16..64) { "Invalid session salt length" }
+            val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
+
+            val ownKeys = LanCrypto.generateEcKeyPair()
+            val helloReply = JSONObject().apply {
+                put("pub", encodeB64(ownKeys.public.encoded))
+                put("name", receiverName)
+            }
+            FrameCodec.writeFrame(out, FrameCodec.TYPE_HELLO, 0L, helloReply.toString().toByteArray(Charsets.UTF_8))
+
+            val sas = LanCrypto.deriveSasCode(peerPubBytes, ownKeys.public.encoded, salt)
+            val shared = LanCrypto.deriveSharedSecret(ownKeys, peerPub)
+            val (s2rKey, r2sKey) = LanCrypto.deriveDirectionalKeys(shared, salt)
+            val cipher = LanSessionCipher(sendKey = r2sKey, recvKey = s2rKey, roleSalt = LanCrypto.ROLE_RECEIVER)
+
+            cipher.use {
+                // 2. Decrypt PAIR_REQ and validate metadata bounds
+                val (reqType, reqPayload) = readEncrypted(input, cipher)
+                require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }
+                val reqJson = JSONObject(String(reqPayload, Charsets.UTF_8))
+                val arr = reqJson.getJSONArray("files")
+                require(arr.length() in 1..MAX_FILE_COUNT) { "Invalid file count: ${arr.length()}" }
+
+                val approvedFiles = mutableListOf<FileItemMeta>()
+                var computedTotal = 0L
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val size = o.getLong("size")
+                    require(size in 0..MAX_FILE_BYTES) { "Invalid file size: $size" }
+                    computedTotal += size
+                    approvedFiles.add(
+                        FileItemMeta(
+                            name = FrameCodec.sanitizeFileName(o.getString("name")),
+                            size = size,
+                            sha256 = o.getString("sha256").lowercase(),
+                            mimeType = sanitizeMimeType(o.optString("mime", "application/octet-stream"))
+                        )
+                    )
+                }
+
+                val incoming = IncomingPairRequest(
+                    senderName = reqJson.optString("name", "Android").take(48),
+                    sasCode = sas,
+                    files = approvedFiles,
+                    totalBytes = computedTotal
+                )
+
+                val accepted = onPairRequest(incoming)
+                if (!accepted) {
+                    writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REJECT, "{}".toByteArray(Charsets.UTF_8))
+                    return false
+                }
+                writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_ACCEPT, "{}".toByteArray(Charsets.UTF_8))
+
+                // 3. Receive each file strictly matching approved PAIR_REQ entry
+                var totalReceived = 0L
+                val startedAt = System.currentTimeMillis()
+                for (expectedMeta in approvedFiles) {
+                    val (metaType, metaPayload) = readEncrypted(input, cipher)
+                    require(metaType == FrameCodec.TYPE_FILE_META) { "Expected FILE_META" }
+                    val metaJson = JSONObject(String(metaPayload, Charsets.UTF_8))
+                    val safeName = FrameCodec.sanitizeFileName(metaJson.getString("name"))
+                    val fileSize = metaJson.getLong("size")
+                    val expectedSha = metaJson.getString("sha256").lowercase()
+
+                    require(safeName == expectedMeta.name && fileSize == expectedMeta.size && expectedSha == expectedMeta.sha256) {
+                        "FILE_META does not match approved PAIR_REQ entry"
+                    }
+
+                    val partFile = File(stagingDir, partFileName(safeName, expectedSha))
+                    val resumeOffset = when {
+                        partFile.exists() && partFile.length() == fileSize -> {
+                            // Verify completed .part before discarding: skip re-upload if SHA matches!
+                            val cachedSha = runCatching { FileInputStream(partFile).use { computeSha256(it) } }.getOrNull()
+                            if (cachedSha != null && cachedSha.equals(expectedSha, ignoreCase = true)) {
+                                fileSize
+                            } else {
+                                partFile.delete()
+                                0L
+                            }
+                        }
+                        partFile.exists() && partFile.length() in 1 until fileSize -> partFile.length()
+                        else -> {
+                            if (partFile.exists()) partFile.delete()
+                            0L
+                        }
+                    }
+
+                    writeEncrypted(
+                        out,
+                        cipher,
+                        FrameCodec.TYPE_FILE_READY,
+                        JSONObject().put("offset", resumeOffset).toString().toByteArray(Charsets.UTF_8)
+                    )
+
+                    var fileBytes = resumeOffset
+                    totalReceived += resumeOffset
+                    FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
+                        while (fileBytes < fileSize) {
+                            val (chunkType, chunk) = readEncrypted(input, cipher)
+                            require(chunkType == FrameCodec.TYPE_FILE_CHUNK) { "Expected FILE_CHUNK" }
+                            val remaining = fileSize - fileBytes
+                            require(chunk.size.toLong() <= remaining) {
+                                "Received chunk exceeds declared file size ($fileSize)"
+                            }
+                            fos.write(chunk)
+                            fileBytes += chunk.size
+                            totalReceived += chunk.size
+                            val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
+                            onProgress(
+                                TransferProgress(
+                                    active = true,
+                                    direction = "RECV",
+                                    fileName = safeName,
+                                    transferredBytes = totalReceived,
+                                    totalBytes = computedTotal,
+                                    speedBytesPerSec = (totalReceived / elapsedSec).toLong(),
+                                    statusText = "수신 중: $safeName"
+                                )
+                            )
+                        }
+                        fos.fd.sync()
+                    }
+
+                    val actualSha = FileInputStream(partFile).use { computeSha256(it) }
+                    val ok = actualSha.equals(expectedSha, ignoreCase = true)
+                    if (ok) {
+                        onCommitFile(partFile, safeName, expectedMeta.mimeType)
+                        onFileCommitted(partFile)
+                    } else {
+                        partFile.delete()
+                    }
+
+                    writeEncrypted(
+                        out,
+                        cipher,
+                        FrameCodec.TYPE_FILE_ACK,
+                        JSONObject().put("ok", ok).put("sha256", actualSha).toString().toByteArray(Charsets.UTF_8)
+                    )
+                    if (!ok) return false
+                }
+
+                runCatching { readEncrypted(input, cipher) }
+                onProgress(TransferProgress(false, "RECV", "", computedTotal, computedTotal, 0, "수신 완료 (${approvedFiles.size}개)"))
+                true
+            }
+        }
+    }
+
+    internal fun uniqueFile(dir: File, safeName: String): File {
+        var candidate = File(dir, safeName)
+        if (!candidate.exists()) return candidate
+        val dot = safeName.lastIndexOf('.')
+        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+        var i = 1
+        while (candidate.exists() && i < 999) {
+            candidate = File(dir, "$stem ($i)$ext")
+            i++
+        }
+        return candidate
+    }
+}
+
+class TransferServer(
+    private val port: Int,
+    private val receiverNameProvider: () -> String,
+    private val stagingDirProvider: () -> File,
+    private val onPairRequest: (IncomingPairRequest) -> Boolean,
+    private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit,
+    private val onFileCommitted: (File) -> Unit,
+    private val onProgress: (TransferProgress) -> Unit,
+    private val maxConcurrent: Int = 4
+) {
+    @Volatile private var running = false
+    private var serverSocket: ServerSocket? = null
+    private val pool = Executors.newFixedThreadPool(maxConcurrent)
+    private val slots = Semaphore(maxConcurrent)
+
+    fun startLoop() {
+        running = true
+        val ss = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(port))
+        }
+        serverSocket = ss
+        while (running) {
+            try {
+                val client = ss.accept()
+                if (!slots.tryAcquire()) {
+                    // Reject excess spam connections immediately without stalling accept().
+                    runCatching { client.close() }
+                    continue
+                }
+                pool.execute {
+                    try {
+                        TransferProtocol.handleIncomingConnection(
+                            socket = client,
+                            receiverName = receiverNameProvider(),
+                            stagingDir = stagingDirProvider(),
+                            onPairRequest = onPairRequest,
+                            onCommitFile = onCommitFile,
+                            onFileCommitted = onFileCommitted,
+                            onProgress = onProgress
+                        )
+                    } catch (_: Exception) {
+                        runCatching { client.close() }
+                    } finally {
+                        slots.release()
+                    }
+                }
+            } catch (_: Exception) {
+                if (!running) break
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        pool.shutdownNow()
+        runCatching { pool.awaitTermination(2, TimeUnit.SECONDS) }
+    }
+}
