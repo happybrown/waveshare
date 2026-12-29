@@ -38,6 +38,7 @@ import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.NetworkUtils
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -238,26 +239,26 @@ class MainActivity : AppCompatActivity() {
     private fun showManualIpDialog() {
         val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
         val input = EditText(this).apply {
-            hint = "예: 192.168.0.12"
+            hint = getString(R.string.dialog_manual_ip_hint)
             setText(prefs.getString(KEY_LAST_PEER_IP, ""))
             setSingleLine()
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("IP로 직접 연결")
-            .setMessage("상대 화면의 '내 IP' 주소를 입력해 주세요.\n(포트: ${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT})")
+            .setTitle(R.string.dialog_manual_ip_title)
+            .setMessage(getString(R.string.dialog_manual_ip_message, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT))
             .setView(input)
-            .setNegativeButton("취소", null)
-            .setPositiveButton("연결 후 파일 보내기") { _, _ ->
+            .setNegativeButton(R.string.action_cancel, null)
+            .setPositiveButton(R.string.dialog_manual_ip_connect) { _, _ ->
                 val raw = input.text.toString().trim()
                 val parsed = NetworkUtils.parseHostPort(raw, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)
                 if (parsed == null) {
-                    Toast.makeText(this, "올바른 IP/포트를 입력해 주세요 (예: 192.168.0.12 또는 [IP]:포트)", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, R.string.dialog_manual_ip_invalid, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
                 prefs.edit().putString(KEY_LAST_PEER_IP, raw).apply()
                 val peer = PeerDevice(
                     deviceId = "manual-${parsed.host}",
-                    displayName = "직접 연결 (${parsed.host})",
+                    displayName = getString(R.string.peer_manual_display_name, parsed.host),
                     model = parsed.host,
                     ipAddress = parsed.host,
                     transferPort = parsed.port,
@@ -282,9 +283,9 @@ class MainActivity : AppCompatActivity() {
     private fun showPeerPickerDialog(peers: List<PeerDevice>) {
         val labels = peers.map { "${it.displayName} (${it.ipAddress})" }.toTypedArray()
         MaterialAlertDialogBuilder(this)
-            .setTitle("보낼 기기 선택")
+            .setTitle(R.string.dialog_pick_peer_title)
             .setItems(labels) { _, idx -> proceedToSendOrPick(peers[idx]) }
-            .setNegativeButton("취소", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
@@ -292,31 +293,47 @@ class MainActivity : AppCompatActivity() {
         val req = prompt.request
         val mb = req.totalBytes / (1024.0 * 1024.0)
         val dangerNote = if (req.files.any { it.isDangerous }) {
-            "\n\n⚠️ 주의: 실행 파일(.apk 등)이 포함되어 있습니다."
+            getString(R.string.dialog_pair_danger_note)
         } else ""
         val fileSummary = req.files.take(5).joinToString("\n") { "• ${it.name}" } +
-            if (req.files.size > 5) "\n• 외 ${req.files.size - 5}개" else ""
-        val message = "보낸 기기: ${req.senderName}\n" +
-            "확인 코드(SAS): ${req.sasCode}\n" +
-            "총 ${req.files.size}개 (${String.format(Locale.US, "%.2f", mb)} MB)\n\n" +
-            fileSummary + dangerNote
+            if (req.files.size > 5) getString(R.string.dialog_pair_more_files, req.files.size - 5) else ""
+        val message = getString(
+            R.string.dialog_pair_message,
+            req.senderName,
+            req.sasCode,
+            req.files.size,
+            String.format(Locale.US, "%.2f", mb),
+            fileSummary,
+            dangerNote
+        )
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("파일 수신 요청")
+            .setTitle(R.string.dialog_pair_title)
             .setMessage(message)
             .setCancelable(false)
-            .setNegativeButton("거절") { _, _ -> prompt.decision.complete(false) }
-            .setPositiveButton("수락 및 저장") { _, _ -> prompt.decision.complete(true) }
+            .setNegativeButton(R.string.dialog_pair_reject) { _, _ -> prompt.decision.complete(false) }
+            .setPositiveButton(R.string.dialog_pair_accept) { _, _ -> prompt.decision.complete(true) }
             .show()
     }
 
     private fun sendUrisToPeer(peer: PeerDevice, uris: List<Uri>) {
         binding.txtScanStatus.text = "파일 무결성(SHA-256) 계산 중…"
         lifecycleScope.launch(Dispatchers.IO) {
+            val stagedFiles = mutableListOf<File>()
             try {
                 val items = uris.map { uri ->
-                    val (name, size) = queryDisplayNameAndSize(uri)
-                    val sha = contentResolver.openInputStream(uri)?.use {
+                    val (name, reportedSize) = queryDisplayNameAndSize(uri)
+                    // Some providers omit OpenableColumns.SIZE; stage once to learn the real length.
+                    val staged: File? = if (reportedSize > 0L) null else {
+                        val tmp = File(cacheDir, "staged_${System.nanoTime()}.bin")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
+                        } ?: error("파일을 열 수 없습니다: $name")
+                        stagedFiles.add(tmp)
+                        tmp
+                    }
+                    val size = staged?.length() ?: reportedSize
+                    val sha = openStream(uri, staged)?.use {
                         TransferProtocol.computeSha256(it)
                     } ?: error("파일을 열 수 없습니다: $name")
                     val meta = FileItemMeta(
@@ -325,7 +342,7 @@ class MainActivity : AppCompatActivity() {
                         sha256 = sha,
                         mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
                     )
-                    meta to { contentResolver.openInputStream(uri) ?: error("파일 스트림 오류") }
+                    meta to { openStream(uri, staged) ?: error("파일 스트림 오류") }
                 }
 
                 val ok = TransferProtocol.sendFiles(
@@ -367,9 +384,14 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     binding.txtScanStatus.text = "전송 오류: ${e.message}"
                 }
+            } finally {
+                stagedFiles.forEach { runCatching { it.delete() } }
             }
         }
     }
+
+    private fun openStream(uri: Uri, staged: File?): InputStream? =
+        if (staged != null) staged.inputStream() else contentResolver.openInputStream(uri)
 
     private fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment ?: "file"
@@ -461,12 +483,12 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 24, 48, 8)
         }
         val aliasInput = EditText(this).apply {
-            hint = "내 기기 별명 (예: 거실 갤럭시탭 A6)"
+            hint = getString(R.string.dialog_settings_alias_hint)
             setText(prefs.getString(TransferForegroundService.KEY_DEVICE_ALIAS, ""))
             setSingleLine()
         }
         val bgSwitch = Switch(this).apply {
-            text = "백그라운드 파일 수신 대기 유지"
+            text = getString(R.string.dialog_settings_background)
             isChecked = prefs.getBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, true)
             setPadding(0, 28, 0, 12)
         }
@@ -478,10 +500,10 @@ class MainActivity : AppCompatActivity() {
         }.getOrDefault("0.4.0-m4")
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("앱 설정 (v$versionName)")
+            .setTitle(getString(R.string.dialog_settings_title, versionName))
             .setView(container)
-            .setNegativeButton("취소", null)
-            .setPositiveButton("저장") { _, _ ->
+            .setNegativeButton(R.string.action_cancel, null)
+            .setPositiveButton(R.string.action_save) { _, _ ->
                 val alias = aliasInput.text.toString().trim()
                 val bgOn = bgSwitch.isChecked
                 prefs.edit()
@@ -493,17 +515,17 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     TransferForegroundService.stop(this)
                 }
-                Toast.makeText(this, "설정이 저장되었습니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.toast_settings_saved, Toast.LENGTH_SHORT).show()
             }
             .show()
     }
 
     private fun showExitConfirmDialog() {
         MaterialAlertDialogBuilder(this)
-            .setTitle("WaveShare 종료")
-            .setMessage("백그라운드 수신 대기 서비스도 함께 중지하고 앱을 완전히 종료할까요?")
-            .setNegativeButton("취소", null)
-            .setPositiveButton("완전 종료") { _, _ ->
+            .setTitle(R.string.dialog_exit_title)
+            .setMessage(R.string.dialog_exit_message)
+            .setNegativeButton(R.string.action_cancel, null)
+            .setPositiveButton(R.string.dialog_exit_confirm) { _, _ ->
                 discovery.stop()
                 TransferForegroundService.stop(this)
                 finishAffinity()
