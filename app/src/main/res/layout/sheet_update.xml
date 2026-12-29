@@ -22,13 +22,6 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <View
-            android:layout_width="36dp"
-            android:layout_height="4dp"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_sheet_handle" />
-
         <!-- Header: icon, title, current version / download size -->
         <LinearLayout
             android:layout_width="match_parent"

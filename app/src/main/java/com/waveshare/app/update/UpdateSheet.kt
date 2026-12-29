@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.coordinatorlayout.widget.CoordinatorLayout
+import android.app.Dialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -27,8 +27,6 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.bottomsheet.BottomSheetBehavior
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.waveshare.app.R
 import com.waveshare.app.databinding.SheetUpdateBinding
 import kotlinx.coroutines.Job
@@ -91,7 +89,7 @@ object UpdateSheet {
         buildNotes(activity, v, release.notes)
 
         // Assigned as the sheet is shown below; no listener runs before then.
-        lateinit var dialog: BottomSheetDialog
+        lateinit var dialog: Dialog
         var step = Step.READY
         var job: Job? = null
         var file: File? = null
@@ -292,9 +290,10 @@ object UpdateSheet {
             dialog.dismiss()
         }
 
-        dialog = BottomSheetDialog(activity)
+        dialog = Dialog(activity)
         dialog.setContentView(v.root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.window?.setGravity(Gravity.CENTER)
 
         // The sheet window is edge-to-edge and Material pads nothing for the navigation bar,
         // so the root adds the system-bar inset under its own padding: the answers
@@ -306,35 +305,12 @@ object UpdateSheet {
             insets
         }
 
-        // Open all the way up at once. Left at Material's default collapsed state, the sheet sat
-        // at a sliver's peek with its install buttons pushed below the screen.
-        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
-        dialog.behavior.skipCollapsed = true
         dialog.setOnShowListener {
-            // Keep the sheet a comfortable reading width on tablets, centered above the bottom edge.
-            val sheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-            if (sheet != null) {
-                val lp = sheet.layoutParams
-                lp.width = minOf(activity.resources.displayMetrics.widthPixels, px(MAX_SHEET_WIDTH_DP))
+            val lp = dialog.window?.attributes
+            if (lp != null) {
+                lp.width = minOf(activity.resources.displayMetrics.widthPixels - px(32), px(MAX_SHEET_WIDTH_DP))
                 lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                if (lp is CoordinatorLayout.LayoutParams) {
-                    lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                }
-                sheet.layoutParams = lp
-                // bg_sheet_update on the root draws the 28dp rounded top itself; Material's
-                // own backing box must stay see-through behind those corners.
-                sheet.background = ColorDrawable(Color.TRANSPARENT)
-                val behavior = BottomSheetBehavior.from(sheet)
-                behavior.skipCollapsed = true
-                behavior.peekHeight = activity.resources.displayMetrics.heightPixels
-                behavior.state = BottomSheetBehavior.STATE_EXPANDED
-                sheet.post {
-                    // Re-assert once the sheet is measured, with its real height as the peek.
-                    behavior.skipCollapsed = true
-                    behavior.peekHeight = sheet.height.takeIf { it > 0 }
-                        ?: activity.resources.displayMetrics.heightPixels
-                    behavior.state = BottomSheetBehavior.STATE_EXPANDED
-                }
+                dialog.window?.attributes = lp
             }
             v.root.requestApplyInsets()
         }
