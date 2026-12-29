@@ -48,6 +48,12 @@ import com.waveshare.app.databinding.ItemFileBinding
 import com.waveshare.app.databinding.ItemFileGridBinding
 import com.waveshare.app.databinding.ItemFileHeaderBinding
 import com.waveshare.app.util.AllFilesAccess
+import com.waveshare.app.util.ArchiveFormats
+import com.waveshare.app.util.ArchiveItemInfo
+import com.waveshare.app.util.ArchiveKind
+import com.waveshare.app.util.ArchiveTree
+import com.waveshare.app.util.CompressLevel
+import com.waveshare.app.util.TarReader
 import com.waveshare.app.util.ConflictPolicy
 import com.waveshare.app.util.FileEntryInfo
 import com.waveshare.app.util.FileMetadataFormat
@@ -64,6 +70,8 @@ import java.io.InputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +107,8 @@ class FilesActivity : AppCompatActivity() {
         val path: String = "",
         val header: String? = null,
         val zipEntry: String? = null,
+        val compressedSize: Long = -1L,
+        val zipChildCount: Int = -1,
         val trashId: String? = null,
         /** Set for raw filesystem rows listed with "all files access" (Download/Documents). */
         val file: File? = null
@@ -127,6 +137,9 @@ class FilesActivity : AppCompatActivity() {
     private var extFilter: Set<String> = emptySet()
     private var gridView = false
     private var zipSource: Entry? = null
+    /** Current folder inside the open archive: "" or "a/b/". */
+    private var zipPrefix = ""
+    private var pendingExtract: PendingExtract? = null
     private var favoriteUris: MutableSet<String> = mutableSetOf()
 
     // Raw filesystem state (Android 11+ "all files access"): folder stack for the
@@ -181,6 +194,26 @@ class FilesActivity : AppCompatActivity() {
         else toast(getString(R.string.files_permission_needed))
     }
 
+    private val extractDestPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val pending = pendingExtract
+        pendingExtract = null
+        if (uri != null && pending != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val dest = DocumentFile.fromTreeUri(this, uri)
+            promptConflictPolicy { policy ->
+                runArchiveExtract(pending, destFs = null, destDoc = dest, newFolder = false, policy)
+            }
+        }
+    }
+
     private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -215,13 +248,7 @@ class FilesActivity : AppCompatActivity() {
         category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
         binding.editFilesSearch.setText(query)
 
-        binding.btnFilesBack.setOnClickListener {
-            if (selected.isNotEmpty()) {
-                clearSelection()
-            } else if (!goBack()) {
-                finish()
-            }
-        }
+        binding.btnFilesBack.setOnClickListener { goBack() }
         binding.btnFilesSort.setOnClickListener { cycleSort() }
         binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
         binding.btnViewToggle.setOnClickListener {
@@ -263,7 +290,9 @@ class FilesActivity : AppCompatActivity() {
         binding.editFilesSearch.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 query = s?.toString()?.trim().orEmpty()
-                if (recursiveSearch && mode == Mode.BROWSE && query.isNotEmpty()) {
+                if (mode == Mode.ZIP) {
+                    refresh()
+                } else if (recursiveSearch && mode == Mode.BROWSE && query.isNotEmpty()) {
                     mode = Mode.SEARCH
                     refresh()
                 } else {
@@ -339,9 +368,12 @@ class FilesActivity : AppCompatActivity() {
 
     /** Returns true when handled internally. */
     private fun goBack(): Boolean {
-        val enteredFromHome = intent?.getStringExtra(EXTRA_CATEGORY) != null ||
-            intent?.getStringExtra(EXTRA_MODE) != null
         return when {
+            mode == Mode.ZIP && zipPrefix.isNotEmpty() -> {
+                zipPrefix = zipPrefix.trimEnd('/').substringBeforeLast('/', "")
+                    .let { if (it.isEmpty()) "" else "$it/" }
+                selected.clear(); refresh(); true
+            }
             mode == Mode.BROWSE && stack.size > 1 -> {
                 stack.removeLast(); selected.clear(); refresh(); true
             }
@@ -349,17 +381,6 @@ class FilesActivity : AppCompatActivity() {
                 !(category == "download" && fsStack.size == 1) -> {
                 fsStack.removeLast(); selected.clear(); refresh(); true
             }
-            mode == Mode.ZIP -> {
-                val prevCat = intent?.getStringExtra(EXTRA_CATEGORY)
-                if (prevCat != null) {
-                    mode = Mode.CATEGORY
-                    category = prevCat
-                } else {
-                    mode = Mode.HOME
-                }
-                selected.clear(); refresh(); true
-            }
-            enteredFromHome -> false
             mode != Mode.HOME -> {
                 mode = Mode.HOME; selected.clear(); fsStack.clear(); refresh(); true
             }
@@ -384,6 +405,12 @@ class FilesActivity : AppCompatActivity() {
     private fun onEntryClick(entry: Entry) {
         if (selected.isNotEmpty()) {
             toggleSelected(entry)
+            return
+        }
+        if (entry.isDirectory && mode == Mode.ZIP) {
+            zipPrefix = (entry.zipEntry ?: entry.path).trimEnd('/') + "/"
+            selected.clear()
+            refresh()
             return
         }
         if (entry.isDirectory && mode != Mode.TRASH) {
@@ -523,7 +550,10 @@ class FilesActivity : AppCompatActivity() {
         Mode.FAVORITES -> getString(R.string.files_favorites)
         Mode.RECENT -> getString(R.string.files_cat_recent)
         Mode.TRASH -> getString(R.string.files_trash)
-        Mode.ZIP -> zipSource?.name ?: getString(R.string.files_title)
+        Mode.ZIP -> {
+            val base = zipSource?.name ?: getString(R.string.files_title)
+            if (zipPrefix.isEmpty()) base else "$base / ${zipPrefix.trimEnd('/')}"
+        }
     }
 
     private fun loadEntries(forMode: Mode): List<Entry> {
@@ -797,32 +827,30 @@ class FilesActivity : AppCompatActivity() {
         return out
     }
 
+    /** Lists every item in the open archive (ZIP / tar / tar.gz / gz). */
+    private fun archiveItems(source: Entry): List<ArchiveItemInfo> {
+        val out = mutableListOf<ArchiveItemInfo>()
+        iterateArchive(source) { info, _ -> out += info }
+        return out
+    }
+
     private fun zipEntries(): List<Entry> {
         val source = zipSource ?: return emptyList()
-        val out = mutableListOf<Entry>()
-        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
-        val input = openEntryInput(source) ?: return emptyList()
-        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                val normalizedName = ZipEncoding.normalizeEntryName(entry.name)
-                val segments = FileNames.safeZipEntrySegments(normalizedName)
-                if (segments != null) {
-                    out += Entry(
-                        uri = Uri.parse("zip://${source.uri.hashCode()}/$normalizedName"),
-                        name = segments.last(),
-                        isDirectory = entry.isDirectory,
-                        size = if (entry.size >= 0L) entry.size else -1L,
-                        modified = FileMetadataFormat.normalizeEpoch(entry.time),
-                        mime = null,
-                        path = normalizedName,
-                        zipEntry = normalizedName
-                    )
-                }
-                zip.closeEntry()
-            }
+        val items = archiveItems(source)
+        return ArchiveTree.children(items, zipPrefix, query).map { node ->
+            Entry(
+                uri = Uri.parse("zip://${source.uri.hashCode()}/${node.path}"),
+                name = node.name,
+                isDirectory = node.isDirectory,
+                size = node.size,
+                modified = FileMetadataFormat.normalizeEpoch(node.modified),
+                mime = null,
+                path = node.path,
+                zipEntry = node.path,
+                compressedSize = node.compressedSize,
+                zipChildCount = node.childCount
+            )
         }
-        return out
     }
 
     private fun renderStorage() {
@@ -842,7 +870,7 @@ class FilesActivity : AppCompatActivity() {
 
     private fun applyFilter() {
         var list = entries
-        if (query.isNotEmpty() && mode != Mode.SEARCH) {
+        if (query.isNotEmpty() && mode != Mode.SEARCH && mode != Mode.ZIP) {
             list = list.filter { it.name.contains(query, ignoreCase = true) }
         }
         if (extFilter.isNotEmpty()) {
@@ -1081,8 +1109,11 @@ class FilesActivity : AppCompatActivity() {
             labels += R.string.files_action_delete_permanent to { confirmDelete(docs) }
             labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
         } else if (mode == Mode.ZIP) {
+            if (single != null && !single.isDirectory) {
+                labels += R.string.files_action_open to { openArchiveEntry(single) }
+            }
+            labels += R.string.files_action_extract to { promptExtractSelected(docs) }
             if (single != null) {
-                labels += R.string.files_action_extract to { extractZipEntry(single) }
                 labels += R.string.files_action_info to { showInfo(single) }
             }
         } else {
@@ -1131,6 +1162,7 @@ class FilesActivity : AppCompatActivity() {
     private fun openZipContents(single: Entry) {
         zipDestFsDir = if (mode == Mode.CATEGORY) fsCurrentDir() else null
         zipSource = single
+        zipPrefix = ""
         mode = Mode.ZIP
         selected.clear()
         refresh()
@@ -1196,6 +1228,23 @@ class FilesActivity : AppCompatActivity() {
                         }
                     }
                     crumbs += Crumb(name, folderClick)
+                }
+            }
+            Mode.ZIP -> {
+                val archiveName = zipSource?.name ?: getString(R.string.files_title)
+                var archiveClick: (() -> Unit)? = null
+                if (zipPrefix.isNotEmpty()) {
+                    archiveClick = { zipPrefix = ""; selected.clear(); refresh() }
+                }
+                crumbs += Crumb(archiveName, archiveClick)
+                val segments = zipPrefix.trimEnd('/').split('/').filter { it.isNotEmpty() }
+                segments.forEachIndexed { index, segment ->
+                    val target = segments.take(index + 1).joinToString("/") + "/"
+                    var click: (() -> Unit)? = null
+                    if (index != segments.lastIndex) {
+                        click = { zipPrefix = target; selected.clear(); refresh() }
+                    }
+                    crumbs += Crumb(segment, click)
                 }
             }
             else -> return emptyList()
@@ -1322,9 +1371,16 @@ class FilesActivity : AppCompatActivity() {
     private fun noneDateLabel(): String = getString(R.string.files_date_none)
 
     /** Exact localized Korean timestamp under the name: `12월 14일 오후 5:12` / `2025년 4월 23일 오후 10:58`. */
-    private fun metaText(entry: Entry): String = FileMetadataFormat.formatModified(
-        entry.modified, System.currentTimeMillis(), noneDateLabel()
-    )
+    private fun metaText(entry: Entry): String {
+        val date = FileMetadataFormat.formatModified(
+            entry.modified, System.currentTimeMillis(), noneDateLabel()
+        )
+        if (mode != Mode.ZIP) return date
+        val saved = ArchiveFormats.savedPercent(entry.size, entry.compressedSize)
+        return if (saved != null) {
+            getString(R.string.files_archive_meta, date, saved)
+        } else date
+    }
 
     /**
      * Direct child count for folders. Local folders were primed on the IO thread;
@@ -1366,7 +1422,10 @@ class FilesActivity : AppCompatActivity() {
 
     /** Right-aligned metadata: folder → direct child count (`5개`), file → exact size (`2.4 MB`). */
     private fun endMetaText(entry: Entry): String = when {
-        entry.isDirectory && mode == Mode.ZIP -> FileMetadataFormat.UNKNOWN
+        entry.isDirectory && mode == Mode.ZIP ->
+            if (entry.zipChildCount >= 0) {
+                FileMetadataFormat.formatChildCount(entry.zipChildCount)
+            } else FileMetadataFormat.UNKNOWN
         entry.isDirectory -> FileMetadataFormat.formatChildCount(childCountFor(entry))
         else -> FileMetadataFormat.formatSize(entry.size)
     }
@@ -1664,8 +1723,11 @@ class FilesActivity : AppCompatActivity() {
             labels += R.string.files_action_delete to { confirmDelete(docs) }
             labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
         } else if (mode == Mode.ZIP) {
+            if (single != null && !single.isDirectory) {
+                labels += R.string.files_action_open to { openArchiveEntry(single) }
+            }
+            labels += R.string.files_action_extract to { promptExtractSelected(docs) }
             if (single != null) {
-                labels += R.string.files_action_extract to { extractZipEntry(single) }
                 labels += R.string.files_action_info to { showInfo(single) }
             }
         } else {
@@ -2146,6 +2208,29 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun showInfo(entry: Entry) {
+        if (mode == Mode.ZIP) {
+            val saved = ArchiveFormats.savedPercent(entry.size, entry.compressedSize)
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.files_info_title)
+                .setMessage(
+                    getString(
+                        R.string.files_archive_info_body,
+                        entry.name,
+                        entry.path,
+                        if (entry.isDirectory) getString(R.string.files_folder_meta)
+                        else mimeOf(entry),
+                        if (entry.size >= 0) FileMetadataFormat.formatSize(entry.size) else "-",
+                        if (entry.compressedSize >= 0) {
+                            FileMetadataFormat.formatSize(entry.compressedSize)
+                        } else "-",
+                        if (saved != null) "$saved%" else "-",
+                        formatDate(entry.modified)
+                    )
+                )
+                .setPositiveButton(R.string.help_close, null)
+                .show()
+            return
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.files_info_title)
             .setMessage(
@@ -2212,39 +2297,142 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    // ---- Archives (ZIP today; handler seam for future formats) ----
+    // ---- Archives: ZIP / tar / tar.gz / gz browse, extract, compress ----
 
-    /** Archive format seam: add a handler per format without touching UI. */
-    private interface ArchiveHandler {
-        fun canHandle(name: String): Boolean
+    /** A pending extraction: whole archive when [selectedPaths] is null. */
+    private data class PendingExtract(
+        val source: Entry,
+        val selectedPaths: Set<String>?
+    )
+
+    /**
+     * Streams every item in [source]. The handler receives item info and a
+     * reader for its data; unread data is skipped automatically.
+     * Returns the number of items seen. Zip-slip entries are filtered by
+     * callers via [FileNames.safeZipEntrySegments].
+     */
+    private fun iterateArchive(
+        source: Entry,
+        handler: (ArchiveItemInfo, (ByteArray) -> Int) -> Unit
+    ): Int {
+        var seen = 0
+        fun counted(info: ArchiveItemInfo, read: (ByteArray) -> Int) {
+            if (++seen > MAX_ZIP_ENTRIES) {
+                throw IllegalStateException(getString(R.string.files_zip_too_large))
+            }
+            handler(info, read)
+        }
+        when (ArchiveFormats.kindOf(source.name)) {
+            ArchiveKind.ZIP -> {
+                val charsetName = ZipEncoding.detectCharset(
+                    { openEntryInput(source) }, Build.VERSION.SDK_INT
+                )
+                val input = openEntryInput(source) ?: return 0
+                ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        val name = ZipEncoding.normalizeEntryName(entry.name)
+                        counted(
+                            ArchiveItemInfo(
+                                path = name,
+                                isDirectory = entry.isDirectory,
+                                size = entry.size,
+                                compressedSize = entry.compressedSize,
+                                modified = entry.time
+                            )
+                        ) { buffer -> zip.read(buffer) }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            ArchiveKind.TAR, ArchiveKind.TAR_GZ -> {
+                val raw = openEntryInput(source) ?: return 0
+                val input = if (ArchiveFormats.kindOf(source.name) == ArchiveKind.TAR_GZ) {
+                    GZIPInputStream(raw.buffered())
+                } else raw
+                input.use { stream ->
+                    val tar = TarReader(stream)
+                    while (true) {
+                        val info = tar.next() ?: break
+                        counted(info) { buffer -> tar.read(buffer) }
+                    }
+                }
+            }
+            ArchiveKind.GZ -> {
+                val raw = openEntryInput(source) ?: return 0
+                GZIPInputStream(raw.buffered()).use { gzip ->
+                    counted(
+                        ArchiveItemInfo(
+                            path = ArchiveFormats.gzipInnerName(source.name),
+                            isDirectory = false,
+                            size = -1L,
+                            compressedSize = source.size,
+                            modified = source.modified
+                        )
+                    ) { buffer -> gzip.read(buffer) }
+                }
+            }
+            ArchiveKind.NONE -> return 0
+        }
+        return seen
     }
-
-    private object ZipArchiveHandler : ArchiveHandler {
-        override fun canHandle(name: String): Boolean =
-            FileNames.extensionOf(name) in setOf("zip", "jar", "apk")
-    }
-
-    private val archiveHandlers: List<ArchiveHandler> = listOf(ZipArchiveHandler)
 
     private fun compress(docs: List<Entry>) {
+        val labels = arrayOf(
+            getString(R.string.files_compress_fast),
+            getString(R.string.files_compress_normal),
+            getString(R.string.files_compress_max)
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_compress_level_title)
+            .setItems(labels) { _, which ->
+                val level = when (which) {
+                    0 -> CompressLevel.FAST
+                    2 -> CompressLevel.MAX
+                    else -> CompressLevel.NORMAL
+                }
+                compressWithLevel(docs, level)
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun compressWithLevel(docs: List<Entry>, level: CompressLevel) {
+        val base = if (docs.size == 1) {
+            FileNames.baseNameOf(docs[0].name).ifEmpty { "archive" }
+        } else "WaveShare"
         if (mode == Mode.CATEGORY) {
             val fsDest = fsCurrentDir()
             if (fsDest == null) {
-                toast(getString(R.string.files_failed, "압축할 폴더로 먼저 이동해 주세요"))
+                toast(getString(R.string.files_failed, getString(R.string.files_archive_move_first)))
                 return
             }
-            runWork {
-                val base = if (docs.size == 1) {
-                    FileNames.baseNameOf(docs[0].name).ifEmpty { "archive" }
-                } else "WaveShare"
+            runArchiveWork(R.string.files_action_compress) { progress, cancelled ->
                 val existing = runCatching { fsDest.list()?.toList() }.getOrNull().orEmpty()
                 val zipFile = File(fsDest, FileNames.uniqueName(existing, "$base.zip"))
-                ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
-                    for (entry in docs) {
-                        val local = fileOf(entry)
-                        if (local != null) addFileToZip(zip, local, entry.name)
-                        else docFrom(entry.uri)?.let { addToZip(zip, it, entry.name) }
+                try {
+                    ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
+                        zip.setLevel(level.deflateLevel)
+                        val total = countCompressItems(docs)
+                        var done = 0
+                        for (entry in docs) {
+                            val local = fileOf(entry)
+                            if (local != null) {
+                                addFileToZip(zip, local, entry.name, cancelled) {
+                                    progress(++done, total)
+                                }
+                            } else {
+                                docFrom(entry.uri)?.let {
+                                    addToZip(zip, it, entry.name, cancelled) {
+                                        progress(++done, total)
+                                    }
+                                }
+                            }
+                        }
                     }
+                } catch (e: Exception) {
+                    zipFile.delete()
+                    throw e
                 }
                 1
             }
@@ -2253,228 +2441,469 @@ class FilesActivity : AppCompatActivity() {
         }
         val dest = currentDir()
         if (dest == null || mode != Mode.BROWSE) {
-            toast(getString(R.string.files_failed, "압축할 폴더로 먼저 이동해 주세요"))
+            toast(getString(R.string.files_failed, getString(R.string.files_archive_move_first)))
             return
         }
-        runWork {
-            val base = if (docs.size == 1) {
-                FileNames.baseNameOf(docs[0].name).ifEmpty { "archive" }
-            } else "WaveShare"
+        runArchiveWork(R.string.files_action_compress) { progress, cancelled ->
             val zipName = FileNames.uniqueName(existingNames(dest), "$base.zip")
-            val zipFile = dest.createFile("application/zip", zipName) ?: return@runWork 0
-            val out = contentResolver.openOutputStream(zipFile.uri) ?: return@runWork 0
-            ZipOutputStream(out.buffered()).use { zip ->
-                for (entry in docs) docFrom(entry.uri)?.let { addToZip(zip, it, entry.name) }
+            val zipFile = dest.createFile("application/zip", zipName) ?: return@runArchiveWork 0
+            try {
+                val out = contentResolver.openOutputStream(zipFile.uri)
+                    ?: return@runArchiveWork 0
+                ZipOutputStream(out.buffered()).use { zip ->
+                    zip.setLevel(level.deflateLevel)
+                    val total = countCompressItems(docs)
+                    var done = 0
+                    for (entry in docs) {
+                        docFrom(entry.uri)?.let {
+                            addToZip(zip, it, entry.name, cancelled) {
+                                progress(++done, total)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                zipFile.delete()
+                throw e
             }
             1
         }
         clearSelection()
     }
 
-    private fun addFileToZip(zip: ZipOutputStream, file: File, path: String) {
+    private fun countCompressItems(docs: List<Entry>): Int {
+        var count = 0
+        fun walkFile(file: File) {
+            count++
+            if (file.isDirectory) file.listFiles()?.forEach { walkFile(it) }
+        }
+        fun walkDoc(doc: DocumentFile) {
+            count++
+            if (doc.isDirectory) doc.listFiles().forEach { walkDoc(it) }
+        }
+        for (entry in docs) {
+            val local = fileOf(entry)
+            if (local != null) walkFile(local)
+            else docFrom(entry.uri)?.let { walkDoc(it) }
+        }
+        return count.coerceAtLeast(1)
+    }
+
+    private fun checkCancelled(cancelled: AtomicBoolean) {
+        if (cancelled.get()) {
+            throw IllegalStateException(getString(R.string.files_archive_cancelled))
+        }
+    }
+
+    private fun addFileToZip(
+        zip: ZipOutputStream,
+        file: File,
+        path: String,
+        cancelled: AtomicBoolean,
+        onItem: () -> Unit
+    ): Int {
+        checkCancelled(cancelled)
+        var count = 1
         if (file.isDirectory) {
             zip.putNextEntry(ZipEntry("$path/").apply { time = file.lastModified() })
             zip.closeEntry()
-            file.listFiles()?.forEach { child -> addFileToZip(zip, child, "$path/${child.name}") }
+            onItem()
+            file.listFiles()?.forEach { child ->
+                count += addFileToZip(zip, child, "$path/${child.name}", cancelled, onItem)
+            }
         } else {
             zip.putNextEntry(ZipEntry(path).apply { time = file.lastModified() })
-            file.inputStream().use { input -> input.copyTo(zip) }
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkCancelled(cancelled)
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    zip.write(buffer, 0, read)
+                }
+            }
             zip.closeEntry()
+            onItem()
         }
+        return count
     }
 
-    private fun addToZip(zip: ZipOutputStream, doc: DocumentFile, path: String) {
+    private fun addToZip(
+        zip: ZipOutputStream,
+        doc: DocumentFile,
+        path: String,
+        cancelled: AtomicBoolean,
+        onItem: () -> Unit
+    ): Int {
+        checkCancelled(cancelled)
+        var count = 1
         if (doc.isDirectory) {
             zip.putNextEntry(ZipEntry("$path/").apply { time = doc.lastModified() })
             zip.closeEntry()
+            onItem()
             for (child in doc.listFiles()) {
-                addToZip(zip, child, "$path/${child.name ?: "file"}")
+                count += addToZip(zip, child, "$path/${child.name ?: "file"}", cancelled, onItem)
             }
         } else {
             zip.putNextEntry(ZipEntry(path).apply { time = doc.lastModified() })
-            contentResolver.openInputStream(doc.uri)?.use { it.copyTo(zip) }
+            contentResolver.openInputStream(doc.uri)?.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkCancelled(cancelled)
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    zip.write(buffer, 0, read)
+                }
+            }
             zip.closeEntry()
+            onItem()
         }
+        return count
     }
 
+    /** Whole-archive extract entry point: choose where it lands first. */
     private fun extract(entry: Entry) {
-        if (archiveHandlers.none { it.canHandle(entry.name) }) {
+        if (ArchiveFormats.kindOf(entry.name) == ArchiveKind.NONE) {
             toast(getString(R.string.files_preview_unsupported))
             return
         }
-        if (mode == Mode.CATEGORY) {
-            val fsDest = fsCurrentDir()
-            if (fsDest == null) {
-                toast(getString(R.string.files_failed, "풀 폴더로 먼저 이동해 주세요"))
-                return
-            }
-            runWork {
-                val existing = runCatching { fsDest.list()?.toList() }.getOrNull().orEmpty()
-                val folderName = FileNames.uniqueName(
-                    existing, FileNames.baseNameOf(entry.name).ifEmpty { "archive" }
-                )
-                val folder = File(fsDest, folderName)
-                if (!folder.mkdirs()) return@runWork 0
-                extractZipIntoFolder(entry, folder, onlyEntry = null)
-            }
-            return
-        }
-        val dest = currentDir()
-        if (dest == null || mode != Mode.BROWSE) {
-            toast(getString(R.string.files_failed, "풀 폴더로 먼저 이동해 주세요"))
-            return
-        }
-        runWork {
-            val folderName = FileNames.uniqueName(
-                existingNames(dest),
-                FileNames.baseNameOf(entry.name).ifEmpty { "archive" }
-            )
-            val folder = dest.createDirectory(folderName) ?: return@runWork 0
-            extractZipInto(entry, folder, onlyEntry = null)
-        }
+        promptExtractDestination(PendingExtract(entry, null))
     }
 
-    private fun extractZipEntry(entry: Entry) {
+    private fun promptExtractSelected(docs: List<Entry>) {
         val source = zipSource ?: return
-        val fsDest = zipDestFsDir
-        if (fsDest != null) {
-            runWork { extractZipIntoFolder(source, fsDest, onlyEntry = entry.zipEntry) }
-            return
-        }
-        val dest = currentDir()
-        if (dest == null) {
-            toast(getString(R.string.files_failed, "풀 폴더를 먼저 선택해 주세요"))
-            return
-        }
-        runWork { extractZipInto(source, dest, onlyEntry = entry.zipEntry) }
+        val paths = docs.mapNotNull { it.zipEntry }.toSet()
+        if (paths.isEmpty()) return
+        promptExtractDestination(PendingExtract(source, paths))
     }
 
-    /** Raw-filesystem counterpart of [extractZipInto] (zip-slip safe, same ZIP-bomb caps). */
-    private fun extractZipIntoFolder(source: Entry, folder: File, onlyEntry: String?): Int {
-        var count = 0
-        var entriesSeen = 0
-        var totalBytes = 0L
-        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
-        val targetEntry = onlyEntry?.let { ZipEncoding.normalizeEntryName(it) }
-        val input = openEntryInput(source) ?: return 0
-        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
-            while (true) {
-                val zipEntry = zip.nextEntry ?: break
-                if (++entriesSeen > MAX_ZIP_ENTRIES) {
-                    throw IllegalStateException(getString(R.string.files_zip_too_large))
-                }
-                val entryName = ZipEncoding.normalizeEntryName(zipEntry.name)
-                if (targetEntry != null && entryName != targetEntry) {
-                    zip.closeEntry()
-                    continue
-                }
-                val segments = FileNames.safeZipEntrySegments(entryName)
-                if (segments == null) {
-                    zip.closeEntry()
-                    continue // zip-slip attempt: skip the entry entirely
-                }
-                val leafSegments = if (targetEntry != null) listOf(segments.last()) else segments
-                var dir = folder
-                var ok = true
-                for (segment in leafSegments.dropLast(1)) {
-                    dir = File(dir, segment)
-                    if (!dir.exists() && !dir.mkdirs()) {
-                        ok = false
-                        break
+    private fun promptExtractDestination(pending: PendingExtract) {
+        val labels = arrayOf(
+            getString(R.string.files_extract_here),
+            getString(R.string.files_extract_new_folder),
+            getString(R.string.files_extract_pick_location)
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_action_extract)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    2 -> {
+                        pendingExtract = pending
+                        extractDestPicker.launch(null)
                     }
-                }
-                if (ok && !zipEntry.isDirectory) {
-                    val existing = runCatching { dir.list()?.toList() }.getOrNull().orEmpty()
-                    val leaf = FileNames.uniqueName(existing, leafSegments.last())
-                    val outFile = File(dir, leaf)
-                    var overflow = false
-                    outFile.outputStream().use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = zip.read(buffer)
-                            if (read < 0) break
-                            totalBytes += read
-                            if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
-                                overflow = true
-                                break
+                    else -> {
+                        val newFolder = which == 1
+                        val fsDest = if (mode == Mode.ZIP) zipDestFsDir else fsCurrentDir()
+                        val docDest = if (mode == Mode.BROWSE || mode == Mode.ZIP) currentDir() else null
+                        when {
+                            fsDest != null -> promptConflictPolicy { policy ->
+                                runArchiveExtract(pending, fsDest, null, newFolder, policy)
                             }
-                            out.write(buffer, 0, read)
+                            docDest != null -> promptConflictPolicy { policy ->
+                                runArchiveExtract(pending, null, docDest, newFolder, policy)
+                            }
+                            else -> {
+                                toast(getString(R.string.files_extract_no_folder))
+                                pendingExtract = pending
+                                extractDestPicker.launch(null)
+                            }
                         }
                     }
-                    if (overflow) {
-                        outFile.delete()
-                        throw IllegalStateException(getString(R.string.files_zip_too_large))
-                    }
-                    count++
                 }
-                zip.closeEntry()
             }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun runArchiveExtract(
+        pending: PendingExtract,
+        destFs: File?,
+        destDoc: DocumentFile?,
+        newFolder: Boolean,
+        policy: ConflictPolicy
+    ) {
+        runArchiveWork(R.string.files_action_extract) { progress, cancelled ->
+            var fsTarget = destFs
+            var docTarget = destDoc
+            if (newFolder) {
+                val folderBase = FileNames.baseNameOf(pending.source.name)
+                    .ifEmpty { "archive" }
+                if (fsTarget != null) {
+                    val existing = runCatching { fsTarget.list()?.toList() }
+                        .getOrNull().orEmpty()
+                    val folder = File(fsTarget, FileNames.uniqueName(existing, folderBase))
+                    if (!folder.mkdirs() && !folder.isDirectory) return@runArchiveWork 0
+                    fsTarget = folder
+                } else if (docTarget != null) {
+                    val name = FileNames.uniqueName(existingNames(docTarget), folderBase)
+                    docTarget = docTarget.createDirectory(name) ?: return@runArchiveWork 0
+                }
+            }
+            extractArchive(pending, fsTarget, docTarget, policy, progress, cancelled)
+        }
+        clearSelection()
+    }
+
+    /**
+     * Extracts [pending] into a filesystem or SAF folder. Honors selection,
+     * conflict policy, progress and cancellation; zip-slip entries are
+     * skipped and cumulative bytes are capped (ZIP-bomb guard).
+     */
+    private fun extractArchive(
+        pending: PendingExtract,
+        destFs: File?,
+        destDoc: DocumentFile?,
+        policy: ConflictPolicy,
+        progress: (Int, Int) -> Unit,
+        cancelled: AtomicBoolean
+    ): Int {
+        val total = archiveItems(pending.source).count { info ->
+            !info.isDirectory &&
+                (pending.selectedPaths == null ||
+                    ArchiveFormats.matchesSelection(info.path, pending.selectedPaths))
+        }.coerceAtLeast(1)
+        var done = 0
+        var count = 0
+        var totalBytes = 0L
+        iterateArchive(pending.source) { info, read ->
+            checkCancelled(cancelled)
+            val selected = pending.selectedPaths
+            if (selected != null && !ArchiveFormats.matchesSelection(info.path, selected)) {
+                return@iterateArchive
+            }
+            val relative = ArchiveFormats.extractRelativePath(info.path, selected)
+            val segments = FileNames.safeZipEntrySegments(relative)
+                ?: return@iterateArchive // zip-slip attempt: skip entirely
+            if (info.isDirectory) {
+                createExtractDirs(destFs, destDoc, segments, policy)
+                return@iterateArchive
+            }
+            val written = writeExtractedFile(
+                destFs, destDoc, segments, policy, read, cancelled
+            ) { bytes ->
+                totalBytes += bytes
+                if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                    throw IllegalStateException(getString(R.string.files_zip_too_large))
+                }
+            }
+            if (written) count++
+            progress(++done, total)
         }
         return count
     }
 
-    private fun extractZipInto(source: Entry, folder: DocumentFile, onlyEntry: String?): Int {
-        var count = 0
-        var entriesSeen = 0
-        var totalBytes = 0L
-        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
-        val targetEntry = onlyEntry?.let { ZipEncoding.normalizeEntryName(it) }
-        val input = openEntryInput(source) ?: return 0
-        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
-            while (true) {
-                val zipEntry = zip.nextEntry ?: break
-                // ZIP-bomb guard: cap entry count and cumulative extracted bytes.
-                if (++entriesSeen > MAX_ZIP_ENTRIES) {
-                    throw IllegalStateException(getString(R.string.files_zip_too_large))
+    private fun createExtractDirs(
+        destFs: File?,
+        destDoc: DocumentFile?,
+        segments: List<String>,
+        policy: ConflictPolicy
+    ) {
+        if (destFs != null) {
+            var dir = destFs
+            for (segment in segments) {
+                dir = File(dir, segment)
+                if (dir.exists() && !dir.isDirectory) {
+                    if (policy == ConflictPolicy.OVERWRITE) dir.delete() else return
                 }
-                val entryName = ZipEncoding.normalizeEntryName(zipEntry.name)
-                if (targetEntry != null && entryName != targetEntry) {
-                    zip.closeEntry()
-                    continue
-                }
-                val segments = FileNames.safeZipEntrySegments(entryName)
-                if (segments == null) {
-                    zip.closeEntry()
-                    continue // zip-slip attempt: skip the entry entirely
-                }
-                val leafSegments = if (targetEntry != null) listOf(segments.last()) else segments
-                var dir = folder
-                var ok = true
-                for (segment in leafSegments.dropLast(1)) {
-                    dir = dir.findFile(segment)?.takeIf { it.isDirectory }
-                        ?: dir.createDirectory(segment)
-                        ?: run { ok = false; dir }
-                    if (!ok) break
-                }
-                if (ok && !zipEntry.isDirectory) {
-                    val leaf = FileNames.uniqueName(existingNames(dir), leafSegments.last())
-                    val file = dir.createFile("application/octet-stream", leaf)
-                    if (file != null) {
-                        var overflow = false
-                        contentResolver.openOutputStream(file.uri)?.use { out ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val read = zip.read(buffer)
-                                if (read < 0) break
-                                totalBytes += read
-                                if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
-                                    overflow = true
-                                    break
-                                }
-                                out.write(buffer, 0, read)
-                            }
-                        }
-                        if (overflow) {
-                            file.delete()
-                            throw IllegalStateException(getString(R.string.files_zip_too_large))
-                        }
-                        count++
+                if (!dir.exists()) dir.mkdirs()
+            }
+        } else if (destDoc != null) {
+            var dir: DocumentFile = destDoc
+            for (segment in segments) {
+                val existing = dir.findFile(segment)
+                dir = when {
+                    existing?.isDirectory == true -> existing
+                    existing != null && policy == ConflictPolicy.OVERWRITE -> {
+                        existing.delete()
+                        dir.createDirectory(segment) ?: return
                     }
+                    existing != null -> return
+                    else -> dir.createDirectory(segment) ?: return
                 }
-                zip.closeEntry()
             }
         }
-        return count
+    }
+
+    /** Returns true when a file was written (false when skipped by policy). */
+    private fun writeExtractedFile(
+        destFs: File?,
+        destDoc: DocumentFile?,
+        segments: List<String>,
+        policy: ConflictPolicy,
+        read: (ByteArray) -> Int,
+        cancelled: AtomicBoolean,
+        onBytes: (Long) -> Unit
+    ): Boolean {
+        val parentSegments = segments.dropLast(1)
+        val leaf = segments.last()
+        if (destFs != null) {
+            var dir = destFs
+            for (segment in parentSegments) {
+                dir = File(dir, segment)
+                if (dir.exists() && !dir.isDirectory) {
+                    if (policy == ConflictPolicy.OVERWRITE) dir.delete() else return false
+                }
+                if (!dir.exists() && !dir.mkdirs()) return false
+            }
+            val existing = runCatching { dir.list()?.toList() }.getOrNull().orEmpty()
+            val name = resolveConflictName(existing, leaf, policy) ?: return false
+            val outFile = File(dir, name)
+            if (policy == ConflictPolicy.OVERWRITE && outFile.exists()) {
+                outFile.deleteRecursively()
+            }
+            try {
+                outFile.outputStream().use { out ->
+                    copyArchiveData(read, out, cancelled, onBytes)
+                }
+            } catch (e: Exception) {
+                outFile.delete()
+                throw e
+            }
+            return true
+        }
+        if (destDoc != null) {
+            var dir: DocumentFile = destDoc
+            for (segment in parentSegments) {
+                val existing = dir.findFile(segment)
+                dir = when {
+                    existing?.isDirectory == true -> existing
+                    existing != null && policy == ConflictPolicy.OVERWRITE -> {
+                        existing.delete()
+                        dir.createDirectory(segment) ?: return false
+                    }
+                    existing != null -> return false
+                    else -> dir.createDirectory(segment) ?: return false
+                }
+            }
+            val name = resolveConflictName(existingNames(dir), leaf, policy) ?: return false
+            if (policy == ConflictPolicy.OVERWRITE) {
+                dir.findFile(name)?.delete()
+            }
+            val file = dir.createFile("application/octet-stream", name) ?: return false
+            try {
+                val out = contentResolver.openOutputStream(file.uri) ?: return false
+                out.use { copyArchiveData(read, it, cancelled, onBytes) }
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun copyArchiveData(
+        read: (ByteArray) -> Int,
+        out: java.io.OutputStream,
+        cancelled: AtomicBoolean,
+        onBytes: (Long) -> Unit
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            checkCancelled(cancelled)
+            val n = read(buffer)
+            if (n < 0) break
+            onBytes(n.toLong())
+            out.write(buffer, 0, n)
+        }
+    }
+
+    /** Extracts one archive file to cache and opens it with another app. */
+    private fun openArchiveEntry(entry: Entry) {
+        val source = zipSource ?: return
+        val path = entry.zipEntry ?: return
+        val previewRoot = File(cacheDir, "archive-preview")
+        var opened: File? = null
+        runArchiveWork(
+            R.string.files_action_open,
+            onDone = {
+                val file = opened
+                if (file != null && file.exists()) {
+                    val uri = FileProvider.getUriForFile(
+                        this, "$packageName.fileprovider", file
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mimeOf(entry))
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { startActivity(intent) }
+                        .onFailure { toast(getString(R.string.files_no_app)) }
+                }
+            }
+        ) { progress, cancelled ->
+            previewRoot.deleteRecursively()
+            val dir = File(previewRoot, System.currentTimeMillis().toString())
+            dir.mkdirs()
+            val count = extractArchive(
+                PendingExtract(source, setOf(path)),
+                destFs = dir,
+                destDoc = null,
+                policy = ConflictPolicy.RENAME,
+                progress = progress,
+                cancelled = cancelled
+            )
+            opened = dir.listFiles()?.firstOrNull { it.isFile }
+            count
+        }
+    }
+
+    /**
+     * Long archive work with a determinate progress bar and a cancel button.
+     * [work] receives a progress reporter (done, total) and a cancel flag.
+     */
+    private fun runArchiveWork(
+        titleRes: Int,
+        onDone: (() -> Unit)? = null,
+        work: (progress: (Int, Int) -> Unit, cancelled: AtomicBoolean) -> Int
+    ) {
+        val cancelled = AtomicBoolean(false)
+        val pad = dp(24)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        val label = TextView(this).apply {
+            text = getString(R.string.files_working)
+            setPadding(0, dp(12), 0, 0)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(bar)
+            addView(label)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(titleRes)
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton(R.string.action_cancel) { _, _ -> cancelled.set(true) }
+            .show()
+        val progress: (Int, Int) -> Unit = { done, total ->
+            runOnUiThread {
+                if (total > 0) {
+                    bar.isIndeterminate = false
+                    bar.progress = (done * 100 / total).coerceIn(0, 100)
+                    label.text = getString(R.string.files_archive_progress, done, total)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { work(progress, cancelled) }
+            }
+            dialog.dismiss()
+            result.onSuccess { count ->
+                if (count > 0) {
+                    toast(getString(R.string.files_done))
+                    onDone?.invoke()
+                } else {
+                    toast(getString(R.string.files_failed, ""))
+                }
+            }.onFailure {
+                toast(getString(R.string.files_failed, it.message ?: ""))
+            }
+            refresh()
+        }
     }
 
     // ---- Favorites & recent (prefs JSON) ----

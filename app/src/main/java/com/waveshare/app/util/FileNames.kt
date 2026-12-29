@@ -127,7 +127,7 @@ object FileNames {
         "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
         "hwp", "hwpx", "csv", "rtf", "odt", "epub"
     )
-    private val ARCHIVE_EXTS = setOf("zip", "jar", "apk")
+    private val ARCHIVE_EXTS = setOf("zip", "jar", "apk", "tar", "gz", "tgz")
 
     fun formatSize(bytes: Long): String {
         if (bytes < 0) return "-"
