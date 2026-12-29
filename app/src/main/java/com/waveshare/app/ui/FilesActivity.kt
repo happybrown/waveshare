@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -23,6 +24,7 @@ import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -31,7 +33,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityFilesBinding
@@ -141,7 +142,6 @@ class FilesActivity : AppCompatActivity() {
     private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         binding = ActivityFilesBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -167,20 +167,15 @@ class FilesActivity : AppCompatActivity() {
         category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
         binding.editFilesSearch.setText(query)
 
-        binding.btnPickRoot.setOnClickListener { rootPicker.launch(rootUri) }
         binding.btnFilesBack.setOnClickListener { goBack() }
-        binding.btnFilesRefresh.setOnClickListener { refresh() }
         binding.btnFilesSort.setOnClickListener { cycleSort() }
-        binding.btnNewFolder.setOnClickListener { promptNewFolder() }
         binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
-        binding.btnFilesHome.setOnClickListener { mode = Mode.HOME; selected.clear(); refresh() }
         binding.btnViewToggle.setOnClickListener {
             gridView = !gridView
             prefs().edit().putBoolean(KEY_GRID, gridView).apply()
             applyViewMode()
         }
-        binding.btnSearchOptions.setOnClickListener { showSearchOptions() }
-        binding.btnFilesOptions.setOnClickListener { showOptions() }
+        binding.btnFilesOptions.setOnClickListener { showMoreMenu() }
         binding.btnCatRecent.setOnClickListener { openCategory("recent") }
         binding.btnCatImage.setOnClickListener { openCategory("image") }
         binding.btnCatVideo.setOnClickListener { openCategory("video") }
@@ -234,7 +229,14 @@ class FilesActivity : AppCompatActivity() {
 
         updateSortLabel()
         applyViewMode()
-        refresh()
+        val extraCategory = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_CATEGORY) else null
+        val extraMode = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_MODE) else null
+        when {
+            extraCategory != null -> openCategory(extraCategory)
+            extraMode == MODE_FAVORITES -> { mode = Mode.FAVORITES; refresh() }
+            extraMode == MODE_TRASH -> { mode = Mode.TRASH; refresh() }
+            else -> refresh()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -272,7 +274,8 @@ class FilesActivity : AppCompatActivity() {
     private fun applyViewMode() {
         binding.listFiles.visibility = if (gridView) View.GONE else View.VISIBLE
         binding.gridFiles.visibility = if (gridView) View.VISIBLE else View.GONE
-        binding.btnViewToggle.text = getString(
+        binding.btnViewToggle.setImageResource(if (gridView) R.drawable.ic_list else R.drawable.ic_grid)
+        binding.btnViewToggle.contentDescription = getString(
             if (gridView) R.string.files_view_list else R.string.files_view_grid
         )
     }
@@ -672,6 +675,7 @@ class FilesActivity : AppCompatActivity() {
                 ItemFileBinding.inflate(layoutInflater, parent, false)
             } else ItemFileBinding.bind(convertView)
             row.txtFileIcon.text = iconFor(entry)
+            row.txtFileIcon.backgroundTintList = ColorStateList.valueOf(iconTintFor(entry))
             row.txtFileName.text = displayName(entry)
             row.txtFileMeta.text = metaText(entry)
             row.chkFileSelected.isChecked = entry.uri in selected
@@ -693,6 +697,7 @@ class FilesActivity : AppCompatActivity() {
             } else ItemFileGridBinding.bind(convertView)
             val entry = visible[position]
             row.txtGridIcon.text = iconFor(entry)
+            row.txtGridIcon.backgroundTintList = ColorStateList.valueOf(iconTintFor(entry))
             row.txtGridName.text = displayName(entry)
             row.chkGridSelected.isChecked = entry.uri in selected
             row.chkGridSelected.visibility =
@@ -759,6 +764,18 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
+    private fun iconTintFor(entry: Entry): Int {
+        val res = if (entry.isDirectory) R.color.ws_accent_soft else when (FileNames.categoryOf(entry.name, entry.mime)) {
+            "image" -> R.color.ws_cat_image_bg
+            "video" -> R.color.ws_cat_video_bg
+            "audio" -> R.color.ws_cat_audio_bg
+            "document" -> R.color.ws_cat_doc_bg
+            "archive" -> R.color.ws_cat_download_bg
+            else -> R.color.ws_subtle
+        }
+        return ContextCompat.getColor(this, res)
+    }
+
     private fun iconFor(entry: Entry): String {
         if (entry.isDirectory) return "📁"
         return when (FileNames.categoryOf(entry.name, entry.mime)) {
@@ -776,6 +793,31 @@ class FilesActivity : AppCompatActivity() {
         else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
 
     // ---- Options ----
+
+    /** Overflow menu behind the app bar "more" button. */
+    private fun showMoreMenu() {
+        val popup = PopupMenu(this, binding.btnFilesOptions)
+        popup.menu.add(0, 1, 0, R.string.files_new_folder)
+        popup.menu.add(0, 2, 1, R.string.files_refresh)
+        popup.menu.add(0, 3, 2, R.string.files_home)
+        popup.menu.add(0, 4, 3, R.string.files_pick_root)
+        popup.menu.add(0, 5, 4, R.string.files_search_options)
+        popup.menu.add(0, 6, 5, R.string.files_options)
+        if (mode == Mode.TRASH) popup.menu.add(0, 7, 6, R.string.files_action_empty_trash)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> promptNewFolder()
+                2 -> refresh()
+                3 -> { mode = Mode.HOME; selected.clear(); refresh() }
+                4 -> rootPicker.launch(rootUri)
+                5 -> showSearchOptions()
+                6 -> showOptions()
+                7 -> confirmEmptyTrash()
+            }
+            true
+        }
+        popup.show()
+    }
 
     private fun showOptions() {
         val labels = arrayOf(
@@ -1669,5 +1711,13 @@ class FilesActivity : AppCompatActivity() {
         private const val STATE_QUERY = "state_query"
         private const val STATE_MODE = "state_mode"
         private const val STATE_CATEGORY = "state_category"
+
+        /** Opened from the home category tiles. */
+        const val EXTRA_CATEGORY = "extra_category"
+
+        /** Opened from the home quick access tiles (favorites / trash). */
+        const val EXTRA_MODE = "extra_mode"
+        const val MODE_FAVORITES = "favorites"
+        const val MODE_TRASH = "trash"
     }
 }

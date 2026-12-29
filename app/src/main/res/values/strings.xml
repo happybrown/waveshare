@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WaveShare</string>
-    <string name="tagline">가까운 기기로 파일을 바로 보내요</string>
+    <string name="tagline">내 파일과 간편 공유</string>
     <string name="settings">설정</string>
     <string name="exit">종료</string>
     <string name="device_badge_placeholder">기기 정보 확인 중</string>
@@ -26,15 +26,34 @@
     <string name="progress_cd">전송 진행률</string>
     <string name="help">도움말</string>
     <string name="help_title">WaveShare 사용법</string>
-    <string name="help_body">1. 두 기기를 같은 와이파이에 연결하세요.\n\n2. 목록에서 상대 기기를 누르세요. 목록에 없으면 \'주소로 연결\'을 눌러 상대 화면의 내 주소를 입력하세요.\n\n3. 양쪽 화면의 확인 숫자가 같은지 보고, 받는 쪽에서 수락하면 전송이 시작돼요.</string>
+    <string name="help_body">1. 기본 화면은 내 파일 관리자예요. 사진·동영상·문서를 바로 찾아볼 수 있어요.\n\n2. 파일을 주고받으려면 \'주변 공유\'를 켜세요. 두 기기를 같은 와이파이에 연결하고, 상대 기기에서도 주변 공유를 켜면 목록에 나타나요.\n\n3. 보낼 기기를 누르고 파일을 고르면 양쪽 화면에 확인 숫자가 나와요. 숫자가 같으면 받는 쪽에서 수락을 누르세요. 목록에 없을 때는 \'주소로 연결\'을 눌러 상대 화면의 내 주소를 입력하세요.</string>
     <string name="help_dont_show_again">다시 보지 않기</string>
     <string name="help_start">시작하기</string>
     <string name="help_close">닫기</string>
-    <string name="my_ip_format">내 주소 %1$s (눌러서 복사)</string>
+    <string name="my_ip_format">내 주소 %1$s</string>
     <string name="my_ip_unavailable">와이파이 연결을 확인해 주세요</string>
     <string name="my_ip_cd">내 주소, 눌러서 복사</string>
     <string name="ip_copied">주소를 복사했어요: %1$s</string>
     <string name="history_cleared">전송 기록을 지웠습니다.</string>
+    <!-- Main · Files-first home -->
+    <string name="main_storage_title">내 저장소</string>
+    <string name="main_storage_used_format">%1$s / %2$s</string>
+    <string name="main_storage_percent">%1$d%% 사용</string>
+    <string name="main_section_categories">카테고리</string>
+    <string name="main_section_quick">빠른 이동</string>
+    <string name="main_share_title">주변 공유</string>
+    <string name="main_share_state_off">꺼짐 · 배터리 절약 중</string>
+    <string name="main_share_state_on">켜짐 · 주변 기기 탐색 중</string>
+    <string name="main_share_off_hint">주변 공유를 켜면 같은 Wi-Fi에 있는 기기와 파일을 주고받을 수 있어요.</string>
+    <string name="main_save_path_format">저장 위치 · %1$s</string>
+    <string name="main_save_path_default">저장 위치 · 다운로드 폴더</string>
+    <string name="main_save_path_permission_failed"> (권한 유지 실패)</string>
+    <string name="main_storage_cd">내 저장소 사용량</string>
+    <string name="share_scanning">주변 기기를 찾고 있어요</string>
+    <string name="share_scan_stopped">탐색이 멈춰 있어요</string>
+    <string name="share_scan_failed">탐색을 시작하지 못했어요 · 주소로 직접 연결해 보세요</string>
+    <string name="share_nearby_title">가까운 기기</string>
+    <string name="share_ip_label">내 주소를 눌러 복사</string>
     <!-- Dialogs -->
     <string name="dialog_manual_ip_title">주소로 연결</string>
     <string name="dialog_manual_ip_message">상대 화면에 보이는 \'내 주소\'를 입력해 주세요.</string>
@@ -59,15 +78,15 @@
     <string name="action_save">저장</string>
     <string name="toast_settings_saved">설정이 저장되었습니다.</string>
     <!-- File manager -->
-    <string name="files_open">내 파일 보기</string>
+    <string name="files_open">내 폴더 열기</string>
     <string name="files_title">파일</string>
-    <string name="files_back">‹ 뒤로</string>
+    <string name="files_back">뒤로</string>
     <string name="files_back_cd">상위 폴더로 이동</string>
     <string name="files_pick_root">폴더 선택</string>
     <string name="files_search_hint">현재 폴더에서 검색</string>
-    <string name="files_sort_name">정렬: 이름</string>
-    <string name="files_sort_size">정렬: 크기</string>
-    <string name="files_sort_date">정렬: 날짜</string>
+    <string name="files_sort_name">이름</string>
+    <string name="files_sort_size">크기</string>
+    <string name="files_sort_date">날짜</string>
     <string name="files_refresh">새로고침</string>
     <string name="files_new_folder">새 폴더</string>
     <string name="files_paste">붙여넣기</string>
@@ -108,7 +127,7 @@
     <string name="files_home">홈</string>
     <string name="files_storage_cd">저장공간 사용량</string>
     <string name="files_storage">저장공간 %1$s / %2$s 사용 중 (%3$d%%)</string>
-    <string name="files_cat_recent">최근 파일</string>
+    <string name="files_cat_recent">최근</string>
     <string name="files_cat_image">이미지</string>
     <string name="files_cat_video">동영상</string>
     <string name="files_cat_audio">오디오</string>
@@ -119,7 +138,9 @@
     <string name="files_view_grid">그리드 보기</string>
     <string name="files_view_list">목록 보기</string>
     <string name="files_search_options">검색 옵션</string>
-    <string name="files_options">옵션</string>
+    <string name="files_options">보기 옵션</string>
+    <string name="files_more_cd">더 보기</string>
+    <string name="files_sort_cd">정렬 기준 바꾸기</string>
     <string name="files_opt_hidden">숨김 파일 표시</string>
     <string name="files_opt_extension">확장자 표시</string>
     <string name="files_opt_group_date">날짜별 그룹</string>
@@ -145,8 +166,8 @@
     <string name="files_folder_size_body">%1$s\n파일 %2$d개 · 폴더 %3$d개 · 총 %4$s</string>
     <string name="files_info_body2">이름: %1$s\n경로: %2$s\n종류: %3$s\n크기: %4$s\n수정일: %5$s</string>
     <string name="files_group_today">오늘</string>
-    <string name="files_group_week">최근 7일</string>
-    <string name="files_group_month">최근 30일</string>
+    <string name="files_group_week">이번 주</string>
+    <string name="files_group_month">이번 달</string>
     <string name="files_group_older">이전</string>
     <string name="files_permission_needed">카테고리를 보려면 미디어 접근 권한이 필요해요</string>
     <string name="files_trash_empty">휴지통이 비어 있어요</string>

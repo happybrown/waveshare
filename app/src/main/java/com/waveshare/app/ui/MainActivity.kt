@@ -9,13 +9,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.provider.OpenableColumns
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.TextView
 import android.widget.LinearLayout
-import android.widget.Switch
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -24,11 +25,10 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.waveshare.app.R
-import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.databinding.ActivityMainBinding
+import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
@@ -39,6 +39,7 @@ import com.waveshare.app.storage.TransferRecord
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.util.DeviceTier
+import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.NetworkUtils
 import java.io.File
 import java.io.InputStream
@@ -49,6 +50,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Files-first home. WaveShare opens as a calm file manager (storage usage,
+ * categories, quick access). Nearby LAN sharing is a toggle: when ON, the
+ * sharing panel (discovery, peers, manual IP, clipboard, transfer progress,
+ * history) appears and the foreground transfer service starts; when OFF the
+ * service and UDP discovery stop so there is no idle background work.
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
@@ -59,7 +67,10 @@ class MainActivity : AppCompatActivity() {
     private var targetPeerForSend: PeerDevice? = null
     private var latestPeers: List<PeerDevice> = emptyList()
     private var pendingShareUris: List<Uri> = emptyList()
-    private var scanning = true
+    private var scanning = false
+    private var scanFailed = false
+    private var shareEnabled = false
+    private var transferActive = false
     private var shownPromptId: Long = -1L
     private var myIpAddress: String? = null
 
@@ -77,8 +88,9 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE).edit()
                     .putString(TransferForegroundService.KEY_FOLDER_URI, uri.toString()).apply()
             }
-            binding.txtSavePath.text = "저장 위치: ${uri.lastPathSegment ?: uri}" +
-                if (persisted) "" else " (권한 유지 실패)"
+            val label = uri.lastPathSegment ?: uri.toString()
+            val suffix = if (persisted) "" else getString(R.string.main_save_path_permission_failed)
+            binding.txtSavePath.text = getString(R.string.main_save_path_format, label + suffix)
         }
     }
 
@@ -92,8 +104,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Dynamic color on Android 12+; safely no-ops on older devices (minSdk 22).
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -105,11 +115,8 @@ class MainActivity : AppCompatActivity() {
             deviceNameProvider = { currentDeviceName() }
         )
 
-        val tierLabel = if (DeviceTier.isLowRamTier(this)) "경량 모드 (Low-RAM)" else "표준 모드"
-        val chunkKb = DeviceTier.recommendedChunkBytes(this) / 1024
-        binding.txtDeviceBadge.text =
-            "API ${Build.VERSION.SDK_INT} · $tierLabel · 청크 ${chunkKb}KB"
         refreshMyIpDisplay()
+        renderStorage()
 
         if (savedInstanceState != null) {
             val restored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -123,45 +130,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        requestNotifPermissionIfNeeded()
-        val bgEnabled = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, true)
-        if (bgEnabled) {
-            TransferForegroundService.start(this)
-        }
         renderHistory()
 
         getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
             .getString(TransferForegroundService.KEY_FOLDER_URI, null)
             ?.let { saved ->
                 selectedFolderUri = Uri.parse(saved)
-                binding.txtSavePath.text = "저장 위치: ${selectedFolderUri?.lastPathSegment ?: saved}"
+                val label = selectedFolderUri?.lastPathSegment ?: saved
+                binding.txtSavePath.text = getString(R.string.main_save_path_format, label)
             }
 
         binding.btnPickFolder.setOnClickListener {
             try {
                 folderPicker.launch(selectedFolderUri)
             } catch (_: Exception) {
-                Toast.makeText(this, "이 기기에서는 기본 Download/WaveShare 폴더로 저장됩니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.save_path_default, Toast.LENGTH_SHORT).show()
             }
         }
 
-        binding.btnToggleScan.setOnClickListener {
-            if (latestPeers.isNotEmpty()) {
-                showPeerPickerDialog(latestPeers)
-            } else if (scanning) {
-                discovery.stop(); scanning = false
-                binding.txtScanStatus.text = "탐색 중지됨"
-            } else {
-                scanning = discovery.start(lifecycleScope)
-                binding.txtScanStatus.text = if (scanning) {
-                    "주변 기기 탐색 중 (UDP :${UdpDiscoveryEngine.DEFAULT_DISCOVERY_PORT})"
-                } else {
-                    "탐색 시작 실패 (포트 사용 중) · IP 직접 연결을 이용해 주세요"
-                }
-            }
-        }
-
+        binding.btnToggleScan.setOnClickListener { toggleScanning() }
         binding.btnManualConnect.setOnClickListener { showManualIpDialog() }
         binding.btnSendClipboard.setOnClickListener { queueClipboardText() }
         binding.btnClearHistory.setOnClickListener {
@@ -170,10 +157,41 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.history_cleared, Toast.LENGTH_SHORT).show()
         }
         binding.btnHelp.setOnClickListener { showHelpDialog(firstRun = false) }
-        binding.btnFiles.setOnClickListener { startActivity(Intent(this, FilesActivity::class.java)) }
-        binding.txtMyIp.setOnClickListener { copyMyIp() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnExit.setOnClickListener { showExitConfirmDialog() }
+        binding.txtMyIp.setOnClickListener { copyMyIp() }
+
+        // File manager first: quick access + category grid open FilesActivity directly.
+        binding.btnFiles.setOnClickListener {
+            startActivity(Intent(this, FilesActivity::class.java))
+        }
+        binding.btnFavorites.setOnClickListener {
+            startActivity(
+                Intent(this, FilesActivity::class.java)
+                    .putExtra(FilesActivity.EXTRA_MODE, FilesActivity.MODE_FAVORITES)
+            )
+        }
+        binding.btnTrash.setOnClickListener {
+            startActivity(
+                Intent(this, FilesActivity::class.java)
+                    .putExtra(FilesActivity.EXTRA_MODE, FilesActivity.MODE_TRASH)
+            )
+        }
+        binding.catImage.setOnClickListener { openFilesCategory("image") }
+        binding.catVideo.setOnClickListener { openFilesCategory("video") }
+        binding.catAudio.setOnClickListener { openFilesCategory("audio") }
+        binding.catDocument.setOnClickListener { openFilesCategory("document") }
+        binding.catDownload.setOnClickListener { openFilesCategory("download") }
+        binding.catRecent.setOnClickListener { openFilesCategory("recent") }
+
+        // Nearby share toggle: remembered, default OFF on a fresh launch.
+        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        shareEnabled = prefs.getBoolean(KEY_SHARE_ENABLED, false)
+        binding.switchShare.isChecked = shareEnabled
+        applyShareState(shareEnabled, persist = false)
+        binding.switchShare.setOnCheckedChangeListener { _, checked ->
+            applyShareState(checked, persist = true)
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -181,11 +199,6 @@ class MainActivity : AppCompatActivity() {
                     discovery.peers.collect { peers ->
                         latestPeers = peers
                         renderPeerList(peers)
-                        binding.btnToggleScan.text = when {
-                            peers.isNotEmpty() -> getString(R.string.scan_pick_peer, peers.size)
-                            scanning -> getString(R.string.scan_stop)
-                            else -> getString(R.string.scan_restart)
-                        }
                     }
                 }
                 launch {
@@ -207,12 +220,88 @@ class MainActivity : AppCompatActivity() {
         }
 
         handleShareIntent(intent)
-        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
         if (savedInstanceState == null && pendingShareUris.isEmpty() &&
             !prefs.getBoolean(KEY_HELP_DISMISSED, false)
         ) {
             showHelpDialog(firstRun = true)
         }
+    }
+
+    // ---- Files-first home ----
+
+    private fun openFilesCategory(category: String) {
+        startActivity(
+            Intent(this, FilesActivity::class.java)
+                .putExtra(FilesActivity.EXTRA_CATEGORY, category)
+        )
+    }
+
+    private fun renderStorage() {
+        runCatching {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val total = stat.totalBytes
+            val used = total - stat.availableBytes
+            val pct = FileNames.usedPercent(used, total)
+            binding.txtStorageSize.text = getString(
+                R.string.main_storage_used_format,
+                FileNames.formatSize(used),
+                FileNames.formatSize(total)
+            )
+            binding.txtStoragePercent.text = getString(R.string.main_storage_percent, pct)
+            binding.barStorageMain.progress = pct
+        }
+    }
+
+    // ---- Nearby share toggle ----
+
+    private fun applyShareState(enabled: Boolean, persist: Boolean) {
+        shareEnabled = enabled
+        if (persist) {
+            getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+                .edit().putBoolean(KEY_SHARE_ENABLED, enabled).apply()
+        }
+        binding.panelSharing.visibility = if (enabled) View.VISIBLE else View.GONE
+        binding.shareOffHint.visibility = if (enabled) View.GONE else View.VISIBLE
+        binding.txtShareState.text = getString(
+            if (enabled) R.string.main_share_state_on else R.string.main_share_state_off
+        )
+        if (enabled) {
+            requestNotifPermissionIfNeeded()
+            TransferForegroundService.start(this)
+            scanning = discovery.start(lifecycleScope)
+            scanFailed = !scanning
+            updateScanStatus()
+        } else {
+            discovery.stop()
+            scanning = false
+            scanFailed = false
+            latestPeers = emptyList()
+            renderPeerList(emptyList())
+            binding.progressTransfer.visibility = View.GONE
+            if (!transferActive) TransferForegroundService.stop(this)
+        }
+    }
+
+    private fun toggleScanning() {
+        if (scanning) {
+            discovery.stop()
+            scanning = false
+            scanFailed = false
+        } else {
+            scanning = discovery.start(lifecycleScope)
+            scanFailed = !scanning
+        }
+        updateScanStatus()
+    }
+
+    private fun updateScanStatus() {
+        if (!shareEnabled) return
+        binding.txtScanStatus.text = when {
+            scanning -> getString(R.string.share_scanning)
+            scanFailed -> getString(R.string.share_scan_failed)
+            else -> getString(R.string.share_scan_stopped)
+        }
+        binding.btnToggleScan.text = getString(if (scanning) R.string.scan_stop else R.string.scan_restart)
     }
 
     /** First-run 3-step guide; reopenable anytime from the help button. */
@@ -268,6 +357,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateTransferProgressUi(p: com.waveshare.app.transfer.TransferProgress) {
+        transferActive = p.active
         val mbps = p.speedBytesPerSec / (1024f * 1024f)
         val pct = if (p.totalBytes > 0) {
             ((p.transferredBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
@@ -468,15 +558,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (scanning && !discovery.start(lifecycleScope)) {
-            scanning = false
-            binding.txtScanStatus.text = "탐색 시작 실패 (포트 사용 중) · IP 직접 연결을 이용해 주세요"
+        if (shareEnabled) {
+            scanning = discovery.start(lifecycleScope)
+            scanFailed = !scanning
+            updateScanStatus()
         }
     }
 
     override fun onResume() {
         super.onResume()
         refreshMyIpDisplay()
+        renderStorage()
         renderHistory()
     }
 
@@ -532,17 +624,11 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString(TransferForegroundService.KEY_DEVICE_ALIAS, ""))
             setSingleLine()
         }
-        val bgSwitch = Switch(this).apply {
-            text = getString(R.string.dialog_settings_background)
-            isChecked = prefs.getBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, true)
-            setPadding(0, 28, 0, 12)
-        }
         container.addView(aliasInput)
-        container.addView(bgSwitch)
 
         val versionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrDefault("0.4.0-m4")
+        }.getOrDefault("0.8.0")
 
         MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.dialog_settings_title, versionName))
@@ -550,16 +636,9 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(R.string.action_cancel, null)
             .setPositiveButton(R.string.action_save) { _, _ ->
                 val alias = aliasInput.text.toString().trim()
-                val bgOn = bgSwitch.isChecked
                 prefs.edit()
                     .putString(TransferForegroundService.KEY_DEVICE_ALIAS, alias)
-                    .putBoolean(TransferForegroundService.KEY_BACKGROUND_ENABLED, bgOn)
                     .apply()
-                if (bgOn) {
-                    TransferForegroundService.start(this)
-                } else {
-                    TransferForegroundService.stop(this)
-                }
                 Toast.makeText(this, R.string.toast_settings_saved, Toast.LENGTH_SHORT).show()
             }
             .show()
@@ -598,10 +677,18 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         discovery.stop()
+        scanning = false
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        when (intent?.action) {
+        val action = intent?.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        // Arriving from Android's share sheet means the user wants to send right away:
+        // flip nearby share on so the panel is expanded and discovery is running.
+        if (!shareEnabled) {
+            binding.switchShare.isChecked = true
+        }
+        when (action) {
             Intent.ACTION_SEND -> {
                 val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -642,6 +729,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val KEY_LAST_PEER_IP = "last_peer_ip"
         private const val KEY_HELP_DISMISSED = "help_dismissed"
+        private const val KEY_SHARE_ENABLED = "share_enabled"
         private const val STATE_PENDING_URIS = "state_pending_uris"
     }
 }
