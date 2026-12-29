@@ -129,8 +129,11 @@ object LocalFiles {
         return out
     }
 
-    /** Fast capped count of files under Download/ (recursive, hidden skipped). */
-    fun countDownloadFiles(maxFiles: Int = FileScanRules.MAX_FILES): Int {
+    /** Fast capped count of files under Download/ (recursive, hidden skipped unless [showHidden]). */
+    fun countDownloadFiles(
+        maxFiles: Int = FileScanRules.MAX_FILES,
+        showHidden: Boolean = false
+    ): Int {
         val dir = downloadDirectory()
         if (!dir.isDirectory) return 0
         var count = 0
@@ -139,9 +142,9 @@ object LocalFiles {
             for (child in children) {
                 if (count >= maxFiles) return
                 if (child.isDirectory) {
-                    if (FileScanRules.shouldSkipDirectory(child.name, 1, false)) continue
+                    if (FileScanRules.shouldSkipDirectory(child.name, 1, showHidden)) continue
                     walk(child)
-                } else if (FileScanRules.shouldIncludeFile(child.name, false)) {
+                } else if (FileScanRules.shouldIncludeFile(child.name, showHidden)) {
                     count++
                 }
             }
@@ -151,10 +154,10 @@ object LocalFiles {
     }
 
     /** Count of document-category files across the document scan roots. */
-    fun countDocumentFiles(): Int =
-        scanDocuments(false, FileScanRules.MAX_DEPTH, FileScanRules.MAX_FILES).size
+    fun countDocumentFiles(showHidden: Boolean = false): Int =
+        scanDocuments(showHidden, FileScanRules.MAX_DEPTH, FileScanRules.MAX_FILES).size
 
     /** Count of Download/Documents files modified at or after [sinceMillis]. */
-    fun countRecentFiles(sinceMillis: Long): Int =
-        scanRecent(false, sinceMillis, FileScanRules.MAX_FILES, 3).size
+    fun countRecentFiles(sinceMillis: Long, showHidden: Boolean = false): Int =
+        scanRecent(showHidden, sinceMillis, FileScanRules.MAX_FILES, 3).size
 }

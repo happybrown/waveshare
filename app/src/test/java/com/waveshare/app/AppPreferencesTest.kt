@@ -3,7 +3,9 @@ package com.waveshare.app
 import androidx.appcompat.app.AppCompatDelegate
 import com.waveshare.app.util.AppPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppPreferencesTest {
@@ -157,5 +159,20 @@ class AppPreferencesTest {
         assertEquals("system", AppPreferences.THEME_SYSTEM)
         assertEquals("light", AppPreferences.THEME_LIGHT)
         assertEquals("dark", AppPreferences.THEME_DARK)
+    }
+
+    // ---- 숨김 파일 표시: off by default ----
+
+    @Test
+    fun showHiddenDefaultsToOff() {
+        assertFalse(AppPreferences.DEFAULT_SHOW_HIDDEN)
+        assertFalse(AppPreferences.showHiddenFromStored(null))
+        assertTrue(AppPreferences.showHiddenFromStored(true))
+        assertFalse(AppPreferences.showHiddenFromStored(false))
+    }
+
+    @Test
+    fun showHiddenKeyIsItsOwnPreference() {
+        assertEquals("show_hidden_files", AppPreferences.KEY_SHOW_HIDDEN)
     }
 }

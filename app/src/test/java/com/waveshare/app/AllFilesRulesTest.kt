@@ -1,5 +1,6 @@
 package com.waveshare.app
 
+import com.waveshare.app.util.AppPreferences
 import com.waveshare.app.util.FileScanRules
 import com.waveshare.app.util.StorageBreakdown
 import org.junit.Assert.assertEquals
@@ -25,6 +26,16 @@ class AllFilesRulesTest {
         assertFalse(FileScanRules.shouldIncludeFile(".secret.pdf", showHidden = false))
         assertTrue(FileScanRules.shouldIncludeFile(".secret.pdf", showHidden = true))
         assertTrue(FileScanRules.shouldIncludeFile("계약서.pdf", showHidden = false))
+    }
+
+    @Test
+    fun hiddenFilesAreExcludedByDefault() {
+        // The default (숨김 파일 표시 off) hides dot-files and dot-folders; switching it on shows them.
+        assertFalse(AppPreferences.DEFAULT_SHOW_HIDDEN)
+        assertFalse(FileScanRules.shouldIncludeFile(".hidden", showHidden = AppPreferences.DEFAULT_SHOW_HIDDEN))
+        assertTrue(FileScanRules.shouldIncludeFile(".hidden", showHidden = true))
+        assertTrue(FileScanRules.shouldSkipDirectory(".hidden", depth = 1, showHidden = AppPreferences.DEFAULT_SHOW_HIDDEN))
+        assertFalse(FileScanRules.shouldSkipDirectory(".hidden", depth = 1, showHidden = true))
     }
 
     @Test
