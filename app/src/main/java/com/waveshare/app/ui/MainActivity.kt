@@ -1,6 +1,8 @@
 package com.waveshare.app.ui
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,8 +13,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -73,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     private var transferActive = false
     private var shownPromptId: Long = -1L
     private var myIpAddress: String? = null
+    private var dotAnimator: ObjectAnimator? = null
+    private var lastPeerSignature: List<String> = emptyList()
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -188,9 +198,9 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
         shareEnabled = prefs.getBoolean(KEY_SHARE_ENABLED, false)
         binding.switchShare.isChecked = shareEnabled
-        applyShareState(shareEnabled, persist = false)
+        applyShareState(shareEnabled, persist = false, animate = false)
         binding.switchShare.setOnCheckedChangeListener { _, checked ->
-            applyShareState(checked, persist = true)
+            applyShareState(checked, persist = true, animate = true)
         }
 
         lifecycleScope.launch {
@@ -240,26 +250,154 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val stat = StatFs(Environment.getDataDirectory().path)
             val total = stat.totalBytes
-            val used = total - stat.availableBytes
+            val available = stat.availableBytes
+            val used = total - available
             val pct = FileNames.usedPercent(used, total)
-            binding.txtStorageSize.text = getString(
-                R.string.main_storage_used_format,
-                FileNames.formatSize(used),
-                FileNames.formatSize(total)
+            binding.txtStorageSize.text = FileNames.formatSize(used)
+            binding.txtStorageFree.text = getString(
+                R.string.main_storage_free_format,
+                FileNames.formatSize(total),
+                FileNames.formatSize(available)
             )
             binding.txtStoragePercent.text = getString(R.string.main_storage_percent, pct)
             binding.barStorageMain.progress = pct
         }
     }
 
+    // ---- Category counts (MediaStore, safely guarded) ----
+
+    private fun refreshCategoryCounts() {
+        lifecycleScope.launch {
+            val counts = withContext(Dispatchers.IO) {
+                runCatching { queryCategoryCounts() }.getOrNull()
+            } ?: return@launch
+            binding.txtCountImage.text = categoryCountLabel(counts["image"])
+            binding.txtCountVideo.text = categoryCountLabel(counts["video"])
+            binding.txtCountAudio.text = categoryCountLabel(counts["audio"])
+            binding.txtCountDocument.text = categoryCountLabel(counts["document"])
+            binding.txtCountDownload.text = categoryCountLabel(counts["download"])
+            binding.txtCountRecent.text = categoryCountLabel(counts["recent"])
+        }
+    }
+
+    private fun categoryCountLabel(count: Int?): String =
+        if (count == null) getString(R.string.main_category_count_none)
+        else getString(R.string.main_category_count, count)
+
+    private fun hasReadPermission(cat: String): Boolean {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            when (cat) {
+                "image" -> listOf(Manifest.permission.READ_MEDIA_IMAGES)
+                "video" -> listOf(Manifest.permission.READ_MEDIA_VIDEO)
+                "audio" -> listOf(Manifest.permission.READ_MEDIA_AUDIO)
+                else -> return true
+            }
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        return perms.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun queryCategoryCounts(): Map<String, Int?> {
+        val out = mutableMapOf<String, Int?>()
+        out["image"] = if (hasReadPermission("image")) {
+            runCatching { countMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+        } else null
+        out["video"] = if (hasReadPermission("video")) {
+            runCatching { countMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+        } else null
+        out["audio"] = if (hasReadPermission("audio")) {
+            runCatching { countMedia(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+        } else null
+
+        val filesAllowed = hasReadPermission("document")
+        out["document"] = if (!filesAllowed) null else runCatching { countDocuments() }.getOrNull()
+        out["download"] = if (!filesAllowed) null else runCatching { countDownloads() }.getOrNull()
+        out["recent"] = if (!filesAllowed) null else runCatching { countRecent() }.getOrNull()
+        return out
+    }
+
+    private fun countMedia(uri: Uri, selection: String?, args: Array<String>?): Int {
+        contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)
+            ?.use { cursor -> return cursor.count }
+        return 0
+    }
+
+    private fun countDocuments(): Int? {
+        val collection = MediaStore.Files.getContentUri("external")
+        if (Build.VERSION.SDK_INT >= 30) {
+            val n = countMedia(
+                collection,
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?",
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT.toString())
+            )
+            // Android 13+ scoped storage may hide other apps' documents; show a quiet dash
+            // instead of a misleading zero.
+            return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
+        }
+        var count = 0
+        contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE),
+            null, null, null
+        )?.use { cursor ->
+            val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            while (cursor.moveToNext()) {
+                if (nameCol < 0) continue
+                val name = cursor.getString(nameCol) ?: continue
+                val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                if (FileNames.categoryOf(name, mime) == "document") count++
+            }
+        }
+        return count
+    }
+
+    private fun countDownloads(): Int? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val n = countMedia(MediaStore.Downloads.EXTERNAL_CONTENT_URI, null, null)
+            return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
+        }
+        return countMedia(
+            MediaStore.Files.getContentUri("external"),
+            "${MediaStore.MediaColumns.DATA} LIKE ?",
+            arrayOf("%/Download/%")
+        )
+    }
+
+    private fun countRecent(): Int? {
+        val cutoffSec = (System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000) / 1000L
+        val n = countMedia(
+            MediaStore.Files.getContentUri("external"),
+            "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+            arrayOf(cutoffSec.toString())
+        )
+        return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
+    }
+
     // ---- Nearby share toggle ----
 
-    private fun applyShareState(enabled: Boolean, persist: Boolean) {
+    /** Glides the sharing panel open/closed with a light framework transition (no extra deps). */
+    private fun animatePanelChange() {
+        val parent = binding.panelSharing.parent as? ViewGroup ?: return
+        val transition = AutoTransition().apply {
+            duration = 240L
+            interpolator = DecelerateInterpolator()
+            addTarget(binding.panelSharing)
+            addTarget(binding.shareOffHint)
+        }
+        TransitionManager.beginDelayedTransition(parent, transition)
+    }
+
+    private fun applyShareState(enabled: Boolean, persist: Boolean, animate: Boolean = true) {
         shareEnabled = enabled
         if (persist) {
             getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
                 .edit().putBoolean(KEY_SHARE_ENABLED, enabled).apply()
         }
+        if (animate) animatePanelChange()
         binding.panelSharing.visibility = if (enabled) View.VISIBLE else View.GONE
         binding.shareOffHint.visibility = if (enabled) View.GONE else View.VISIBLE
         binding.txtShareState.text = getString(
@@ -278,6 +416,7 @@ class MainActivity : AppCompatActivity() {
             latestPeers = emptyList()
             renderPeerList(emptyList())
             binding.progressTransfer.visibility = View.GONE
+            updateScanStatus()
             if (!transferActive) TransferForegroundService.stop(this)
         }
     }
@@ -295,6 +434,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateScanStatus() {
+        updateScanPulse()
         if (!shareEnabled) return
         binding.txtScanStatus.text = when {
             scanning -> getString(R.string.share_scanning)
@@ -302,6 +442,24 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.share_scan_stopped)
         }
         binding.btnToggleScan.text = getString(if (scanning) R.string.scan_stop else R.string.scan_restart)
+    }
+
+    /** Gently pulses the live status dot while discovery is actively scanning. */
+    private fun updateScanPulse() {
+        dotAnimator?.cancel()
+        dotAnimator = null
+        val active = shareEnabled && scanning
+        binding.viewScanDot.alpha = 1f
+        binding.viewScanDot.setBackgroundResource(if (active) R.drawable.bg_dot_on else R.drawable.bg_dot_off)
+        if (active) {
+            dotAnimator = ObjectAnimator.ofFloat(binding.viewScanDot, View.ALPHA, 1f, 0.3f).apply {
+                duration = 850L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+                start()
+            }
+        }
     }
 
     /** First-run 3-step guide; reopenable anytime from the help button. */
@@ -339,19 +497,36 @@ class MainActivity : AppCompatActivity() {
     /** Tappable peer rows; empty state stays visible until a device appears. */
     private fun renderPeerList(peers: List<PeerDevice>) {
         binding.peerList.removeAllViews()
-        binding.txtPeers.visibility = if (peers.isEmpty()) View.VISIBLE else View.GONE
-        if (peers.isEmpty()) {
+        val isEmpty = peers.isEmpty()
+        binding.txtPeers.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        binding.imgPeersEmpty.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        if (isEmpty) {
+            lastPeerSignature = emptyList()
             binding.txtPeers.text =
                 getString(R.string.peers_empty_title) + "\n" + getString(R.string.peers_empty_hint)
             return
         }
-        peers.forEach { peer ->
+        val signature = peers.map { "${it.deviceId}@${it.ipAddress}" }
+        val animateIn = signature != lastPeerSignature
+        lastPeerSignature = signature
+        val liftPx = 6f * resources.displayMetrics.density
+        peers.forEachIndexed { index, peer ->
             val row = ItemPeerBinding.inflate(layoutInflater, binding.peerList, false)
             row.txtPeerName.text = peer.displayName
             row.txtPeerMeta.text = listOf(peer.model, peer.ipAddress)
                 .filter { it.isNotBlank() }.distinct().joinToString(" · ")
             row.root.contentDescription = getString(R.string.peer_send_cd, peer.displayName)
             row.root.setOnClickListener { proceedToSendOrPick(peer) }
+            if (animateIn) {
+                row.root.alpha = 0f
+                row.root.translationY = liftPx
+                row.root.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay((index * 36L).coerceAtMost(216L))
+                    .setDuration(220L)
+                    .start()
+            }
             binding.peerList.addView(row.root)
         }
     }
@@ -569,6 +744,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshMyIpDisplay()
         renderStorage()
+        refreshCategoryCounts()
         renderHistory()
     }
 
@@ -678,6 +854,9 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         discovery.stop()
         scanning = false
+        dotAnimator?.cancel()
+        dotAnimator = null
+        binding.viewScanDot.alpha = 1f
     }
 
     private fun handleShareIntent(intent: Intent?) {

@@ -38,7 +38,12 @@
     <!-- Main · Files-first home -->
     <string name="main_storage_title">내 저장소</string>
     <string name="main_storage_used_format">%1$s / %2$s</string>
+    <string name="main_storage_free_format">%1$s 중 %2$s 남음</string>
+    <string name="main_storage_free_placeholder">전체 중 남은 공간</string>
     <string name="main_storage_percent">%1$d%% 사용</string>
+    <string name="main_category_count">%1$d개</string>
+    <string name="main_category_count_none">—</string>
+    <string name="peer_available">지금 연결 가능</string>
     <string name="main_section_categories">카테고리</string>
     <string name="main_section_quick">빠른 이동</string>
     <string name="main_share_title">주변 공유</string>
@@ -90,9 +95,13 @@
     <string name="files_refresh">새로고침</string>
     <string name="files_new_folder">새 폴더</string>
     <string name="files_paste">붙여넣기</string>
-    <string name="files_empty">이 폴더는 비어 있어요</string>
+    <string name="files_empty">이 폴더는 비어 있어요\n파일을 옮기거나 새 폴더를 만들어 보세요</string>
+    <string name="files_preview_empty">내용이 비어 있어요</string>
+    <string name="files_item_count">항목 %1$d개</string>
+    <string name="files_date_today">오늘</string>
+    <string name="files_date_yesterday">어제</string>
     <string name="files_no_root">먼저 탐색할 폴더를 선택해 주세요\n선택한 폴더의 권한은 유지돼요</string>
-    <string name="files_no_results">검색 결과가 없어요</string>
+    <string name="files_no_results">검색 결과가 없어요\n다른 이름이나 확장자로 찾아보세요</string>
     <string name="files_loading_cd">파일 목록 불러오는 중</string>
     <string name="files_selected_cd">선택됨</string>
     <string name="files_selected_count">%1$d개 선택됨</string>
@@ -170,9 +179,9 @@
     <string name="files_group_month">이번 달</string>
     <string name="files_group_older">이전</string>
     <string name="files_permission_needed">카테고리를 보려면 미디어 접근 권한이 필요해요</string>
-    <string name="files_trash_empty">휴지통이 비어 있어요</string>
+    <string name="files_trash_empty">휴지통이 비어 있어요\n삭제한 파일은 여기에 잠시 보관돼요</string>
     <string name="files_favorites_empty">즐겨찾기가 없어요\n파일 동작에서 추가할 수 있어요</string>
-    <string name="files_recent_empty">최근 열람 기록이 없어요</string>
+    <string name="files_recent_empty">최근 열람 기록이 없어요\n파일을 열면 여기에 모여요</string>
     <string name="files_preview_unsupported">이 파일은 여기서 미리 볼 수 없어요. 다른 앱으로 열어 주세요.</string>
     <string name="files_zip_entry_meta">압축 파일 안 항목</string>
     <string name="files_delete_choice">휴지통으로 이동하면 나중에 복원할 수 있어요.</string>

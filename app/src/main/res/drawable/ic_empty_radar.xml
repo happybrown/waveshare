@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="88dp"
+    android:height="88dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Soft ocean halo -->
+    <path
+        android:fillColor="@color/ws_accent_soft"
+        android:pathData="M48,8C70.1,8 88,25.9 88,48C88,70.1 70.1,88 48,88C25.9,88 8,70.1 8,48C8,25.9 25.9,8 48,8Z" />
+    <!-- Radar center and sweep -->
+    <path
+        android:fillColor="@color/ws_accent"
+        android:pathData="M48,45.5A4.5,4.5 0 1,1 47.99,45.5Z" />
+    <path
+        android:pathData="M48,50L64,34"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_accent"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="@color/ws_teal"
+        android:pathData="M64,31.5A2.5,2.5 0 1,1 63.99,31.5Z" />
+    <!-- Concentric waves -->
+    <path
+        android:pathData="M34,50A14,14 0 0,1 62,50"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_teal"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M24,50A24,24 0 0,1 72,50"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_accent"
+        android:strokeLineCap="round" />
+    <!-- Quiet wave at the bottom -->
+    <path
+        android:pathData="M26,70C31,66 36,74 41,70C46,66 51,74 56,70C61,66 66,74 71,70"
+        android:strokeWidth="2.5"
+        android:strokeColor="@color/ws_teal"
+        android:strokeLineCap="round" />
+</vector>
