@@ -14,6 +14,9 @@ android {
         versionCode = 5
         versionName = "0.6.0"
 
+        // APK 파일명에 앱 이름과 버전을 넣는다: WaveShare-0.6.0-release.apk
+        setProperty("archivesBaseName", "WaveShare-$versionName")
+
         vectorDrawables.useSupportLibrary = true
     }
 
