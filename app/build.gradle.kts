@@ -19,7 +19,7 @@ android {
         applicationId = "com.waveshare.app"
         minSdk = 22 // Galaxy Tab A6 7.0 (Android 5.1.1) & 10.1 (Android 8.1)
         targetSdk = 35
-        versionCode = 10
+        versionCode = 11
         versionName = appVersionName
 
         vectorDrawables.useSupportLibrary = true
