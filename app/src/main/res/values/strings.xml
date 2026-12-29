@@ -107,8 +107,14 @@
     <string name="files_selected_count">%1$d개 선택됨</string>
     <string name="files_select_all">전체 선택</string>
     <string name="files_clear_selection">선택 해제</string>
-    <string name="files_actions">동작</string>
     <string name="files_folder_meta">폴더</string>
+    <string name="files_date_none">날짜 정보 없음</string>
+    <string name="files_action_move">이동</string>
+    <string name="files_action_more">더보기</string>
+    <string name="files_action_send_waveshare">WaveShare로 보내기</string>
+    <string name="files_action_delete_permanent">영구 삭제</string>
+    <string name="files_trash_title">휴지통으로 이동할까요?</string>
+    <string name="files_trash_message">%1$d개 항목을 휴지통으로 이동합니다. 휴지통에서 복원할 수 있어요.</string>
     <string name="files_action_open">열기</string>
     <string name="files_action_send">주변 기기로 보내기</string>
     <string name="files_action_share">공유</string>

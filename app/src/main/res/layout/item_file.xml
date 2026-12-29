@@ -5,6 +5,7 @@
     android:layout_height="wrap_content"
     android:layout_marginBottom="6dp"
     android:foreground="@drawable/bg_ripple_row"
+    app:cardBackgroundColor="@color/ws_card"
     app:cardCornerRadius="18dp"
     app:cardElevation="0dp"
     app:strokeColor="@color/ws_stroke"
@@ -19,9 +20,21 @@
         android:paddingHorizontal="14dp"
         android:paddingVertical="10dp">
 
+        <!-- Circular selection check — gone in normal browsing, shown only in selection mode -->
+        <CheckBox
+            android:id="@+id/chkFileSelected"
+            android:layout_width="32dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="8dp"
+            android:button="@drawable/sel_circle_check"
+            android:clickable="false"
+            android:contentDescription="@string/files_selected_cd"
+            android:focusable="false"
+            android:visibility="gone" />
+
         <FrameLayout
-            android:layout_width="48dp"
-            android:layout_height="48dp">
+            android:layout_width="44dp"
+            android:layout_height="44dp">
 
             <ImageView
                 android:id="@+id/imgFileThumb"
@@ -41,7 +54,7 @@
                 android:background="@drawable/bg_thumb_round"
                 android:gravity="center"
                 android:importantForAccessibility="no"
-                android:textSize="22sp" />
+                android:textSize="20sp" />
 
             <TextView
                 android:id="@+id/txtFileExt"
@@ -67,7 +80,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -92,12 +105,20 @@
                 android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
         </LinearLayout>
 
-        <CheckBox
-            android:id="@+id/chkFileSelected"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:buttonTint="@color/ws_accent"
-            android:contentDescription="@string/files_selected_cd"
-            android:focusable="false" />
+        <!-- Right-aligned exact metadata: file size (2.4 MB) or folder child count (5개) -->
+        <TextView
+            android:id="@+id/txtFileSize"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:minWidth="40dp"
+            android:textAlignment="viewEnd"
+            android:textColor="@color/ws_text_secondary"
+            android:textSize="13sp" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
