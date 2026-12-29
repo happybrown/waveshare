@@ -1,21 +1,69 @@
-# WaveShare (LAN File Share for Android)
+# WaveShare
 
-같은 Wi-Fi에 연결된 두 Android 단말(구형 **갤럭시탭 A6** `API 22~27` ~ 최신 Android 폰 `API 35`) 간 **검색 → 연결 요청 → 수락 → 암호화 전송 → 원하는 위치에 저장**을 서버·인터넷 없이 수행하는 앱입니다.
+같은 Wi-Fi에 연결된 안드로이드 스마트폰·태블릿끼리 **인터넷·클라우드 없이** 파일을 빠르고 안전하게 주고받는 앱입니다.  
+구형 **갤럭시탭 A6 (Android 5.1.1 / 8.1)**부터 최신 **Android 15** 기기까지 동작합니다.
 
-## 주요 특징 (M1 스캐폴딩)
-- **호환성**: `minSdk = 22` / `targetSdk = 35` / `compileSdk = 35`, Kotlin + Material 3 XML (ViewBinding)
-- **적응형 UI**: 폰 1-pane / 태블릿(`sw600dp`) 2-pane 레이아웃, 저사양 자동 경량 모드(`DeviceTier`)
-- **보안 코어 (`LanCrypto.kt`)**: OS 독립 `ECDH P-256 + HKDF-SHA256 + AES-256-GCM(AEAD)`, 시퀀스/Nonce 재전송 방어, 6자리 SAS 코드, 세션 종료 시 키 제로화
-- **프레임 프로토콜 (`FrameCodec.kt`)**: `MAGIC + VERSION + TYPE + SEQ + LEN + CRC32 + PAYLOAD`, Path Traversal 방지, 위험 확장자(`.apk` 등) 감지
-- **탐색 (`UdpDiscoveryEngine.kt`)**: UDP Broadcast Beacon (`:48555`) + `MulticastLock`
-- **저장 (`StorageAdapter.kt`)**: SAF(`ACTION_OPEN_DOCUMENT_TREE`) 영구 권한 + 충돌 자동 리네이밍 + 여유 공간 체크
-- **CI/CD**: `.github/workflows/android-build.yml` (푸시/PR 시 단위 테스트 + Debug APK 자동 빌드, `v*` 태그 시 GitHub Release 자동 배포)
+---
 
-## 설계서
-전체 아키텍처와 M1~M4 마일스톤은 [`DESIGN.md`](./DESIGN.md)를 참고하세요.
+## 설치하기
 
-## 빌드 / 배포
-- **로컬**: Android Studio에서 루트 폴더 열기 → Gradle Sync → Run
-- **GitHub Actions**:
-  - `main` 푸시 시 자동으로 `waveshare-debug-apk` 아티팩트 생성
-  - `git tag v0.1.0 && git push origin v0.1.0` 시 GitHub Release에 APK 자동 업로드
+1. [GitHub Releases](https://github.com/happybrown/waveshare/releases)에서 최신 버전의 **APK**를 다운로드합니다.
+   - 바로 설치할 때는 서명된 **`WaveShare-*-debug.apk`** 또는 **`app-debug.apk`**를 선택하세요.
+   - `app-release-unsigned.apk`는 서명이 없는 파일이라 안드로이드에 바로 설치되지 않습니다.
+2. 기기에서 **출처를 알 수 없는 앱 설치**를 허용한 뒤 설치합니다.
+3. 앱을 실행하면 **첫 실행 3단계 가이드**가 안내됩니다. (상단 **도움말** 버튼으로 언제든 다시 볼 수 있어요.)
+
+> **지원 환경**: Android 5.1.1 (API 22) ~ Android 15 (API 35) · 폰(1-pane) & 태블릿(2-pane) 자동 최적화
+
+---
+
+## 3단계 사용법
+
+1. **같은 Wi-Fi에 연결**  
+   파일을 보낼 기기와 받을 기기를 같은 공유기(Wi-Fi)에 연결하고 WaveShare를 실행합니다.
+2. **상대 기기 선택**  
+   - **자동 발견**: 주변 기기 목록에 상대 기기가 뜨면 **바로 탭**해 보낼 파일을 고릅니다.
+   - **목록에 안 보일 때**: 받는 쪽 화면의 **내 IP**를 눌러 복사한 뒤, 보내는 쪽에서 **IP 직접 연결**에 입력합니다. (공유기 AP 격리 환경에서도 동작합니다.)
+3. **6자리 확인 코드(SAS) 비교 후 수락**  
+   양쪽 화면의 **6자리 확인 코드**가 같은지 확인하고 받는 쪽에서 **수락 및 저장**을 누르면 암호화 전송이 시작됩니다.
+
+---
+
+## 주요 기능
+
+- **종단간 암호화 전송** — 기기 간 직접 연결하며 ECDH P-256 + AES-256-GCM으로 안전하게 암호화합니다.
+- **무결성 검증 & 이어받기** — 전송 완료 시 SHA-256 해시를 검증하며, 끊겼던 파일은 안전하게 이어받습니다.
+- **원하는 저장 폴더 선택 (SAF)** — 기본 `Download/WaveShare` 외에도 원하는 폴더를 지정해 저장할 수 있습니다.
+- **다른 앱에서 바로 공유** — 갤러리·파일 앱의 **공유 → WaveShare**로 사진·문서·텍스트를 바로 전송 큐에 담을 수 있습니다.
+- **클립보드 텍스트 전송** — 복사해 둔 텍스트나 링크를 버튼 한 번으로 상대 기기에 전송합니다.
+- **전송 기록** — 최근 주고받은 내역(최대 50건)을 앱 안에서 확인하고 필요 시 비울 수 있습니다.
+- **위험 파일 경고** — `.apk` 같은 실행 파일이 포함되면 수락 창에 주의 안내를 띄웁니다.
+- **기기 설정 & 완전 종료** — 상단 **설정**에서 내 기기 별명 변경과 백그라운드 수신 대기 켜기/끄기가 가능하며, **종료**로 수신 서비스까지 깔끔하게 닫을 수 있습니다.
+- **라이트 / 다크 모드** — 시스템 테마와 Android 12+ 동적 컬러를 자동 지원합니다.
+
+---
+
+## 자주 묻는 질문 (문제 해결)
+
+- **주변 기기가 목록에 안 떠요**  
+  두 기기가 같은 Wi-Fi(같은 대역, 게스트 Wi-Fi 아님)에 있는지 확인하세요. 카페·회사 공유기처럼 기기 간 통신(브로드캐스트)을 막아 둔 곳에서는 **IP 직접 연결**을 사용하세요.
+- **APK가 설치되지 않아요**  
+  `app-release-unsigned.apk`가 아닌 **디버그 서명 APK(`*-debug.apk`)**를 받았는지 확인하고, 설치 출처 허용을 켜 주세요.
+- **백그라운드 수신을 끄고 싶어요**  
+  상단 **설정 → 백그라운드 파일 수신 대기 유지**를 끄거나, **종료** 버튼으로 완전히 종료하면 알림과 서비스가 바로 내려갑니다.
+- **이전에 전송이 실패한 파일의 저장 위치가 궁금해요**  
+  SHA-256 검증을 통과하지 못한 임시 파일은 자동 삭제되므로 깨진 파일이 저장 폴더에 남지 않습니다.
+
+---
+
+## 개발자 참고
+
+- **스택**: Kotlin · Material 3 XML (ViewBinding) · `minSdk 22 / targetSdk 35` · Gradle 8.10.2
+- **빌드 / 테스트**:
+  ```bash
+  gradle testDebugUnitTest --no-daemon
+  gradle assembleDebug --no-daemon
+  ```
+- **서명 릴리즈 (GitHub Actions)**:  
+  `Settings → Environments → release`에 `WAVESHARE_KEYSTORE_BASE64`, `WAVESHARE_KEYSTORE_PASSWORD`를 등록하고 태그(`v*`)를 푸시하면 안전하게 서명된 APK와 SHA-256 체크섬을 배포할 수 있습니다. (저장소에는 키를 포함하지 않습니다.)
+- **변경 이력**: [CHANGELOG.md](CHANGELOG.md)
