@@ -53,7 +53,8 @@
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minWidth="64dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
                 android:minHeight="48dp"
                 android:text="@string/help" />
             <com.google.android.material.button.MaterialButton
@@ -61,7 +62,8 @@
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minWidth="64dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
                 android:minHeight="48dp"
                 android:text="@string/settings" />
             <com.google.android.material.button.MaterialButton
@@ -70,7 +72,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                android:minWidth="64dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
                 android:minHeight="48dp"
                 android:text="@string/exit" />
         </LinearLayout>

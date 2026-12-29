@@ -206,7 +206,9 @@ class MainActivity : AppCompatActivity() {
 
         handleShareIntent(intent)
         val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_HELP_DISMISSED, false)) {
+        if (savedInstanceState == null && pendingShareUris.isEmpty() &&
+            !prefs.getBoolean(KEY_HELP_DISMISSED, false)
+        ) {
             showHelpDialog(firstRun = true)
         }
     }
