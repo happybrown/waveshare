@@ -69,12 +69,14 @@ class TransferHistoryStore(context: Context) {
     fun load(): List<TransferRecord> =
         TransferHistoryCodec.decode(prefs.getString(KEY_RECORDS, null))
 
+    @Synchronized
     fun add(record: TransferRecord): List<TransferRecord> {
         val updated = TransferHistoryCodec.prepend(load(), record)
         prefs.edit().putString(KEY_RECORDS, TransferHistoryCodec.encode(updated)).apply()
         return updated
     }
 
+    @Synchronized
     fun clear() {
         prefs.edit().remove(KEY_RECORDS).apply()
     }

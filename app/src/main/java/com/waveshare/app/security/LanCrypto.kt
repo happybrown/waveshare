@@ -37,6 +37,14 @@ class LanSessionCipher(
     private val lastRecvSeq = AtomicLong(0L)
     private val sendSecret = SecretKeySpec(sendKey, "AES")
     private val recvSecret = SecretKeySpec(recvKey, "AES")
+    init {
+        require(roleSalt == LanCrypto.ROLE_SENDER || roleSalt == LanCrypto.ROLE_RECEIVER) {
+            "Invalid roleSalt: $roleSalt"
+        }
+        require(sendKey.size == 32 && recvKey.size == 32) { "Session keys must be 256-bit" }
+        require(!sendKey.contentEquals(recvKey)) { "Directional keys must differ" }
+    }
+
     private val peerRoleSalt: Byte = if (roleSalt == LanCrypto.ROLE_SENDER) LanCrypto.ROLE_RECEIVER else LanCrypto.ROLE_SENDER
 
     fun encrypt(plaintext: ByteArray, frameType: Byte): EncryptedFrame {

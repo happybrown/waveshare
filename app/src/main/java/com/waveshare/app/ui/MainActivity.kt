@@ -143,8 +143,12 @@ class MainActivity : AppCompatActivity() {
                 discovery.stop(); scanning = false
                 binding.txtScanStatus.text = "탐색 중지됨"
             } else {
-                discovery.start(lifecycleScope); scanning = true
-                binding.txtScanStatus.text = "주변 기기 탐색 중 (UDP :${UdpDiscoveryEngine.DEFAULT_DISCOVERY_PORT})"
+                scanning = discovery.start(lifecycleScope)
+                binding.txtScanStatus.text = if (scanning) {
+                    "주변 기기 탐색 중 (UDP :${UdpDiscoveryEngine.DEFAULT_DISCOVERY_PORT})"
+                } else {
+                    "탐색 시작 실패 (포트 사용 중) · IP 직접 연결을 이용해 주세요"
+                }
             }
         }
 
@@ -375,7 +379,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (scanning) discovery.start(lifecycleScope)
+        if (scanning && !discovery.start(lifecycleScope)) {
+            scanning = false
+            binding.txtScanStatus.text = "탐색 시작 실패 (포트 사용 중) · IP 직접 연결을 이용해 주세요"
+        }
     }
 
     override fun onResume() {

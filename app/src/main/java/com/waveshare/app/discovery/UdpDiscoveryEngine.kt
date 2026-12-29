@@ -52,8 +52,8 @@ class UdpDiscoveryEngine(
     private var socket: DatagramSocket? = null
 
     @Synchronized
-    fun start(scope: CoroutineScope) {
-        if (beaconJob != null) return
+    fun start(scope: CoroutineScope): Boolean {
+        if (beaconJob != null) return true
         val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         multicastLock = wifi?.createMulticastLock("waveshare_discovery")?.apply {
             setReferenceCounted(false)
@@ -72,7 +72,7 @@ class UdpDiscoveryEngine(
         } catch (e: Exception) {
             multicastLock?.takeIf { it.isHeld }?.release()
             multicastLock = null
-            throw e
+            return false
         }
         socket = s
         listenJob = scope.launch(Dispatchers.IO) {
@@ -130,6 +130,7 @@ class UdpDiscoveryEngine(
                 delay(BEACON_INTERVAL_MS)
             }
         }
+        return true
     }
 
     @Synchronized
