@@ -7,6 +7,7 @@ import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.interfaces.ECPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicLong
@@ -22,32 +23,41 @@ import javax.crypto.spec.SecretKeySpec
  * Uses ECDH P-256 -> HKDF-SHA256 -> AES-256-GCM with per-frame monotonic sequence
  * numbers inside both the 12-byte GCM nonce and AAD to prevent tampering/replay.
  */
+/**
+ * One direction's key per side ([LanCrypto.deriveDirectionalKeys]): even if both
+ * peers pick the same role, their send keys differ, so a key+nonce pair is never
+ * reused across directions.
+ */
 class LanSessionCipher(
-    private val key: ByteArray,
+    private val sendKey: ByteArray,
+    private val recvKey: ByteArray,
     private val roleSalt: Byte
 ) : AutoCloseable {
     private val sendSeq = AtomicLong(1L)
     private val lastRecvSeq = AtomicLong(0L)
-    private val secretKey = SecretKeySpec(key, "AES")
+    private val sendSecret = SecretKeySpec(sendKey, "AES")
+    private val recvSecret = SecretKeySpec(recvKey, "AES")
+    private val peerRoleSalt: Byte = if (roleSalt == LanCrypto.ROLE_SENDER) LanCrypto.ROLE_RECEIVER else LanCrypto.ROLE_SENDER
 
     fun encrypt(plaintext: ByteArray, frameType: Byte): EncryptedFrame {
         val seq = sendSeq.getAndIncrement()
         val nonce = buildNonce(roleSalt, seq)
         val aad = buildAad(frameType, seq)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.init(Cipher.ENCRYPT_MODE, sendSecret, GCMParameterSpec(GCM_TAG_BITS, nonce))
         cipher.updateAAD(aad)
         val ciphertext = cipher.doFinal(plaintext)
         return EncryptedFrame(seq = seq, frameType = frameType, ciphertext = ciphertext)
     }
 
-    fun decrypt(frame: EncryptedFrame, peerRoleSalt: Byte): ByteArray {
+    @Synchronized
+    fun decrypt(frame: EncryptedFrame): ByteArray {
         val prev = lastRecvSeq.get()
         require(frame.seq > prev) { "Replay or out-of-order frame detected: ${frame.seq} <= $prev" }
         val nonce = buildNonce(peerRoleSalt, frame.seq)
         val aad = buildAad(frame.frameType, frame.seq)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.init(Cipher.DECRYPT_MODE, recvSecret, GCMParameterSpec(GCM_TAG_BITS, nonce))
         cipher.updateAAD(aad)
         val plain = cipher.doFinal(frame.ciphertext)
         lastRecvSeq.set(frame.seq)
@@ -55,7 +65,10 @@ class LanSessionCipher(
     }
 
     override fun close() {
-        Arrays.fill(key, 0.toByte())
+        // SecretKeySpec keeps its own copy; this wipes the caller's arrays, which
+        // is the most the JCE API allows.
+        Arrays.fill(sendKey, 0.toByte())
+        Arrays.fill(recvKey, 0.toByte())
     }
 
     private fun buildNonce(role: Byte, seq: Long): ByteArray {
@@ -98,8 +111,14 @@ object LanCrypto {
     }
 
     fun decodePublicKey(encodedX509: ByteArray): PublicKey {
+        require(encodedX509.size in 1..512) { "Public key encoding too large" }
         val kf = KeyFactory.getInstance("EC")
-        return kf.generatePublic(X509EncodedKeySpec(encodedX509))
+        val key = kf.generatePublic(X509EncodedKeySpec(encodedX509))
+        val ec = key as? ECPublicKey ?: throw IllegalArgumentException("Not an EC public key")
+        require(ec.params.curve.field.fieldSize == 256 && ec.params.cofactor == 1) {
+            "Peer public key is not on P-256"
+        }
+        return key
     }
 
     fun deriveSharedSecret(ownPrivate: KeyPair, peerPublic: PublicKey): ByteArray {
@@ -122,12 +141,18 @@ object LanCrypto {
     /**
      * Derives a human-verifiable 6-digit SAS code matching on both screens.
      */
-    fun deriveSasCode(pubA: ByteArray, pubB: ByteArray): String {
+    /** Directional session keys: (sender-to-receiver, receiver-to-sender). */
+    fun deriveDirectionalKeys(sharedSecret: ByteArray, salt: ByteArray): Pair<ByteArray, ByteArray> =
+        deriveAesKey(sharedSecret, salt, "WaveShare-v2/sender".toByteArray()) to
+            deriveAesKey(sharedSecret, salt, "WaveShare-v2/receiver".toByteArray())
+
+    fun deriveSasCode(pubA: ByteArray, pubB: ByteArray, transcript: ByteArray = ByteArray(0)): String {
         val first = if (compareUnsigned(pubA, pubB) <= 0) pubA else pubB
         val second = if (first === pubA) pubB else pubA
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(first)
         digest.update(second)
+        digest.update(transcript)
         val hash = digest.digest()
         val num = ByteBuffer.wrap(hash, 0, 4).int and 0x7FFFFFFF
         return (num % 1_000_000).toString().padStart(6, '0')

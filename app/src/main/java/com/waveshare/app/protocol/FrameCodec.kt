@@ -40,7 +40,7 @@ object FrameCodec {
 
     fun writeFrame(out: DataOutputStream, type: Byte, seq: Long, payload: ByteArray) {
         require(payload.size <= MAX_FRAME_BYTES) { "Frame payload too large: ${payload.size}" }
-        val crc = CRC32().apply { update(payload) }.value.toInt()
+        val crc = headerCrc(type, seq, payload)
         out.writeShort(MAGIC.toInt())
         out.writeByte(VERSION.toInt())
         out.writeByte(type.toInt())
@@ -63,9 +63,20 @@ object FrameCodec {
         val expectedCrc = input.readInt()
         val payload = ByteArray(len)
         input.readFully(payload)
-        val actualCrc = CRC32().apply { update(payload) }.value.toInt()
+        val actualCrc = headerCrc(type, seq, payload)
         require(actualCrc == expectedCrc) { "CRC32 mismatch on seq=$seq" }
         return WireFrame(type = type, seq = seq, payload = payload)
+    }
+
+    /** CRC covers the header too, so type/seq/length tampering is caught pre-decryption. */
+    private fun headerCrc(type: Byte, seq: Long, payload: ByteArray): Int {
+        val crc = CRC32()
+        crc.update(MAGIC.toInt() ushr 8); crc.update(MAGIC.toInt())
+        crc.update(VERSION.toInt()); crc.update(type.toInt())
+        for (shift in 56 downTo 0 step 8) crc.update((seq ushr shift).toInt())
+        for (shift in 24 downTo 0 step 8) crc.update(payload.size ushr shift)
+        crc.update(payload)
+        return crc.value.toInt()
     }
 
     /**
@@ -75,13 +86,17 @@ object FrameCodec {
         val base = rawName
             .replace('\\', '/')
             .substringAfterLast('/')
-            .replace(Regex("[\\x00-\\x1F\\x7F]"), "")
+            .replace(Regex("[\\x00-\\x1F\\x7F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
             .replace(Regex("[:*?\"<>|]"), "_")
             .trim()
-        if (base.isEmpty() || base == "." || base == "..") {
+        val cleaned = base.trimStart('.')
+        if (cleaned.isEmpty()) {
             return "file_${System.currentTimeMillis()}"
         }
-        return base.take(180)
+        if (cleaned.length <= 180) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        val ext = if (dot > 0) cleaned.substring(dot).take(16) else ""
+        return cleaned.take(180 - ext.length) + ext
     }
 
     fun isPotentiallyDangerousFile(fileName: String): Boolean {

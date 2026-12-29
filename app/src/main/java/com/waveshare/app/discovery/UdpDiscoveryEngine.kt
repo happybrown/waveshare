@@ -51,6 +51,7 @@ class UdpDiscoveryEngine(
     private var listenJob: Job? = null
     private var socket: DatagramSocket? = null
 
+    @Synchronized
     fun start(scope: CoroutineScope) {
         if (beaconJob != null) return
         val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -59,29 +60,36 @@ class UdpDiscoveryEngine(
             acquire()
         }
 
+        // Created before either job starts, so the beacon never races a null socket
+        // and stop() closes the exact instance the listener is blocked on.
+        val s = DatagramSocket(null).apply {
+            reuseAddress = true
+            broadcast = true
+            bind(InetSocketAddress(discoveryPort))
+            soTimeout = 1000
+        }
+        socket = s
         listenJob = scope.launch(Dispatchers.IO) {
             try {
-                val s = DatagramSocket(null).apply {
-                    reuseAddress = true
-                    broadcast = true
-                    bind(InetSocketAddress(discoveryPort))
-                    soTimeout = 1000
-                }
-                socket = s
                 val buf = ByteArray(1024)
                 while (isActive) {
                     try {
                         val packet = DatagramPacket(buf, buf.size)
                         s.receive(packet)
                         val json = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
-                        val id = json.optString("id")
-                        if (id.isNotEmpty() && id != selfId) {
+                        // Beacons are unauthenticated: bound and sanitize everything,
+                        // and cap the map so id-flooding cannot grow it without limit.
+                        val id = json.optString("id").take(64)
+                        val port = json.optInt("port", DEFAULT_TRANSFER_PORT)
+                        if (id.isNotEmpty() && id != selfId && port in 1024..65535 &&
+                            (peersMap.containsKey(id) || peersMap.size < MAX_PEERS)
+                        ) {
                             peersMap[id] = PeerDevice(
                                 deviceId = id,
-                                displayName = json.optString("name", "Android"),
-                                model = json.optString("model", ""),
+                                displayName = sanitizeLabel(json.optString("name", "Android")),
+                                model = sanitizeLabel(json.optString("model", "")),
                                 ipAddress = packet.address.hostAddress ?: continue,
-                                transferPort = json.optInt("port", DEFAULT_TRANSFER_PORT),
+                                transferPort = port,
                                 lastSeenMs = System.currentTimeMillis()
                             )
                             publishPeers()
@@ -91,8 +99,8 @@ class UdpDiscoveryEngine(
                     }
                 }
             } finally {
-                socket?.close()
-                socket = null
+                s.close()
+                if (socket === s) socket = null
             }
         }
 
@@ -118,6 +126,7 @@ class UdpDiscoveryEngine(
         }
     }
 
+    @Synchronized
     fun stop() {
         beaconJob?.cancel()
         listenJob?.cancel()
@@ -141,7 +150,11 @@ class UdpDiscoveryEngine(
         _peers.value = peersMap.values.sortedBy { it.displayName.lowercase() }
     }
 
+    private fun sanitizeLabel(raw: String): String =
+        raw.replace(Regex("[\\x00-\\x1F\\x7F]"), " ").trim().take(48).ifEmpty { "Android" }
+
     companion object {
+        private const val MAX_PEERS = 64
         const val DEFAULT_DISCOVERY_PORT = 48555
         const val DEFAULT_TRANSFER_PORT = 48556
         private const val BEACON_INTERVAL_MS = 1500L

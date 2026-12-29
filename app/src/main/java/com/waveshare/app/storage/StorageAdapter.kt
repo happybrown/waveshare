@@ -28,9 +28,11 @@ class StorageAdapter(private val context: Context) {
      * Checks free bytes on internal/default storage before accepting large files.
      */
     fun hasEnoughInternalSpace(requiredBytes: Long, safetyMarginBytes: Long = 32L * 1024 * 1024): Boolean {
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val stat = StatFs(dir.absolutePath)
-        return stat.availableBytes >= requiredBytes + safetyMarginBytes
+        return runCatching {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val stat = StatFs(dir.absolutePath)
+            requiredBytes >= 0 && stat.availableBytes - safetyMarginBytes >= requiredBytes
+        }.getOrDefault(false)
     }
 
     /**
@@ -46,20 +48,20 @@ class StorageAdapter(private val context: Context) {
         val existing = dir.findFile(safeName) ?: return safeName
 
         return when (policy) {
-            CollisionPolicy.OVERWRITE -> {
-                existing.delete()
-                safeName
-            }
+            // Never delete here: the caller replaces the target only after the
+            // incoming file is verified (.part atomic commit), so a failed
+            // transfer cannot destroy the existing file.
+            CollisionPolicy.OVERWRITE -> safeName
             CollisionPolicy.SKIP -> null
             CollisionPolicy.AUTO_RENAME -> {
                 val dot = safeName.lastIndexOf('.')
                 val stem = if (dot > 0) safeName.substring(0, dot) else safeName
                 val ext = if (dot > 0) safeName.substring(dot) else ""
                 var idx = 1
-                while (dir.findFile("$stem ($idx)$ext") != null && idx < 999) {
+                while (idx < 999 && dir.findFile("$stem ($idx)$ext") != null) {
                     idx++
                 }
-                "$stem ($idx)$ext"
+                if (idx >= 999) null else "$stem ($idx)$ext"
             }
         }
     }
