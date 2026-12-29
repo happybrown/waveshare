@@ -69,17 +69,19 @@ class TransferHistoryStore(context: Context) {
     fun load(): List<TransferRecord> =
         TransferHistoryCodec.decode(prefs.getString(KEY_RECORDS, null))
 
-    fun add(record: TransferRecord): List<TransferRecord> {
+    fun add(record: TransferRecord): List<TransferRecord> = synchronized(LOCK) {
         val updated = TransferHistoryCodec.prepend(load(), record)
         prefs.edit().putString(KEY_RECORDS, TransferHistoryCodec.encode(updated)).apply()
-        return updated
+        updated
     }
 
     fun clear() {
-        prefs.edit().remove(KEY_RECORDS).apply()
+        synchronized(LOCK) { prefs.edit().remove(KEY_RECORDS).apply() }
     }
 
     companion object {
+        // Shared across instances (Activity + Service each create their own store).
+        private val LOCK = Any()
         private const val PREFS_HISTORY = "waveshare_history"
         private const val KEY_RECORDS = "records_json"
     }

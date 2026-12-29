@@ -33,6 +33,14 @@ class LanSessionCipher(
     private val recvKey: ByteArray,
     private val roleSalt: Byte
 ) : AutoCloseable {
+    init {
+        require(roleSalt == LanCrypto.ROLE_SENDER || roleSalt == LanCrypto.ROLE_RECEIVER) {
+            "Invalid roleSalt: $roleSalt"
+        }
+        require(sendKey.size == 32 && recvKey.size == 32) { "Session keys must be 256-bit" }
+        require(!sendKey.contentEquals(recvKey)) { "Directional keys must differ" }
+    }
+
     private val sendSeq = AtomicLong(1L)
     private val lastRecvSeq = AtomicLong(0L)
     private val sendSecret = SecretKeySpec(sendKey, "AES")

@@ -74,6 +74,11 @@ class CoreProtocolTest {
         receiver.decrypt(frame) // GCM tag must reject
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun invalidRoleRejected() {
+        LanSessionCipher(ByteArray(32) { 1 }, ByteArray(32) { 2 }, 0x7F)
+    }
+
     @Test
     fun frameCodecAndSanitizer() {
         val buf = ByteArrayOutputStream()
