@@ -30,6 +30,14 @@
             android:text="API · 모드"
             android:textSize="13sp" />
 
+        <TextView
+            android:id="@+id/txtMyIp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="내 IP: 확인 중..."
+            android:textSize="13sp" />
+
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -48,6 +56,15 @@
                     android:text="주변 기기 대기 중"
                     android:textStyle="bold" />
 
+                <com.google.android.material.progressindicator.LinearProgressIndicator
+                    android:id="@+id/progressTransfer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:visibility="gone" />
+
                 <TextView
                     android:id="@+id/txtPeers"
                     android:layout_width="match_parent"
@@ -62,6 +79,14 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:text="주변 기기 다시 찾기" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnManualConnect"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="IP로 직접 연결" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>

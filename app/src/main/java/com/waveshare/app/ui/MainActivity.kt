@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.View
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -25,6 +27,7 @@ import com.waveshare.app.storage.StorageAdapter
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.util.DeviceTier
+import com.waveshare.app.util.NetworkUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedFolderUri: Uri? = null
     private var targetPeerForSend: PeerDevice? = null
     private var latestPeers: List<PeerDevice> = emptyList()
+    private var pendingShareUris: List<Uri> = emptyList()
     private var scanning = true
     private var shownPromptId: Long = -1L
 
@@ -83,6 +87,12 @@ class MainActivity : AppCompatActivity() {
         val chunkKb = DeviceTier.recommendedChunkBytes(this) / 1024
         binding.txtDeviceBadge.text =
             "API ${Build.VERSION.SDK_INT} · $tierLabel · 청크 ${chunkKb}KB"
+        val myIp = NetworkUtils.localIpv4Address()
+        binding.txtMyIp.text = if (myIp != null) {
+            "내 IP: $myIp:${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT}"
+        } else {
+            "내 IP: Wi-Fi 연결 확인 필요"
+        }
 
         requestNotifPermissionIfNeeded()
         TransferForegroundService.start(this)
@@ -114,6 +124,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnManualConnect.setOnClickListener { showManualIpDialog() }
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
@@ -142,12 +154,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 launch {
                     TransferForegroundService.progress.collect { p ->
-                        if (p != null) {
-                            val mbps = p.speedBytesPerSec / (1024f * 1024f)
-                            binding.txtScanStatus.text = if (p.active) {
-                                "${p.statusText} (${String.format("%.1f", mbps)} MB/s)"
-                            } else p.statusText
-                        }
+                        if (p != null) updateTransferProgressUi(p)
                     }
                 }
             }
@@ -156,14 +163,67 @@ class MainActivity : AppCompatActivity() {
         handleShareIntent(intent)
     }
 
+    private fun updateTransferProgressUi(p: com.waveshare.app.transfer.TransferProgress) {
+        val mbps = p.speedBytesPerSec / (1024f * 1024f)
+        val pct = if (p.totalBytes > 0) {
+            ((p.transferredBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
+        } else 0
+        binding.progressTransfer.visibility = if (p.active) View.VISIBLE else View.GONE
+        binding.progressTransfer.progress = pct
+        binding.txtScanStatus.text = if (p.active) {
+            "${p.statusText} · $pct% (${String.format("%.1f", mbps)} MB/s)"
+        } else {
+            p.statusText
+        }
+    }
+
+    private fun showManualIpDialog() {
+        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
+        val input = EditText(this).apply {
+            hint = "예: 192.168.0.12"
+            setText(prefs.getString(KEY_LAST_PEER_IP, ""))
+            setSingleLine()
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("IP로 직접 연결")
+            .setMessage("상대 화면의 '내 IP' 주소를 입력해 주세요.\n(포트: ${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT})")
+            .setView(input)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("연결 후 파일 보내기") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isEmpty()) return@setPositiveButton
+                val parts = raw.split(":")
+                val host = parts[0].trim()
+                val port = parts.getOrNull(1)?.toIntOrNull() ?: UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT
+                prefs.edit().putString(KEY_LAST_PEER_IP, host).apply()
+                val peer = PeerDevice(
+                    deviceId = "manual-$host",
+                    displayName = "직접 연결 ($host)",
+                    ipAddress = host,
+                    transferPort = port,
+                    lastSeenMs = System.currentTimeMillis()
+                )
+                proceedToSendOrPick(peer)
+            }
+            .show()
+    }
+
+    private fun proceedToSendOrPick(peer: PeerDevice) {
+        if (pendingShareUris.isNotEmpty()) {
+            val queued = pendingShareUris
+            pendingShareUris = emptyList()
+            sendUrisToPeer(peer, queued)
+        } else {
+            targetPeerForSend = peer
+            sendFilePicker.launch(arrayOf("*/*"))
+        }
+    }
+
     private fun showPeerPickerDialog(peers: List<PeerDevice>) {
         val labels = peers.map { "${it.displayName} (${it.ipAddress})" }.toTypedArray()
         MaterialAlertDialogBuilder(this)
             .setTitle("보낼 기기 선택")
-            .setItems(labels) { _, idx ->
-                targetPeerForSend = peers[idx]
-                sendFilePicker.launch(arrayOf("*/*"))
-            }
+            .setItems(labels) { _, idx -> proceedToSendOrPick(peers[idx]) }
             .setNegativeButton("취소", null)
             .show()
     }
@@ -220,12 +280,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onProgress = { p ->
-                        launch(Dispatchers.Main) {
-                            val mbps = p.speedBytesPerSec / (1024f * 1024f)
-                            binding.txtScanStatus.text = if (p.active) {
-                                "${p.statusText} (${String.format("%.1f", mbps)} MB/s)"
-                            } else p.statusText
-                        }
+                        launch(Dispatchers.Main) { updateTransferProgressUi(p) }
                     }
                 )
                 withContext(Dispatchers.Main) {
@@ -287,15 +342,27 @@ class MainActivity : AppCompatActivity() {
                 val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 when {
-                    stream != null -> Toast.makeText(this, "공유 파일 준비됨", Toast.LENGTH_SHORT).show()
+                    stream != null -> {
+                        pendingShareUris = listOf(stream)
+                        binding.txtScanStatus.text = "공유 파일 1개 대기 중 · 기기 선택 또는 IP 입력"
+                        Toast.makeText(this, "공유 파일 1개 준비됨 — 보낼 기기를 선택하세요", Toast.LENGTH_SHORT).show()
+                    }
                     !text.isNullOrBlank() ->
                         Toast.makeText(this, "공유 텍스트 준비됨 (${text.length}자)", Toast.LENGTH_SHORT).show()
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val streams = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                Toast.makeText(this, "다중 파일 ${streams?.size ?: 0}개 공유 수신 대기", Toast.LENGTH_SHORT).show()
+                if (!streams.isNullOrEmpty()) {
+                    pendingShareUris = streams
+                    binding.txtScanStatus.text = "공유 파일 ${streams.size}개 대기 중 · 기기 선택 또는 IP 입력"
+                    Toast.makeText(this, "다중 파일 ${streams.size}개 준비됨 — 보낼 기기를 선택하세요", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    companion object {
+        private const val KEY_LAST_PEER_IP = "last_peer_ip"
     }
 }

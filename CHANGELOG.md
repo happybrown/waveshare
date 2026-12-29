@@ -3,6 +3,12 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.3.0-m3] - 2026-12-29
+### Added
+- **Manual IP Direct Connect (`NetworkUtils`, `MainActivity`)**: Displays the device's local LAN IPv4 address and adds an **IP로 직접 연결** dialog (remembers last IP) so transfers work even on AP-isolated routers where UDP broadcast is blocked.
+- **Material 3 Linear Progress Bar**: Real-time `LinearProgressIndicator` on both phone 1-pane and tablet (`sw600dp`) 2-pane layouts.
+- **Working Share-Sheet File Queue**: Sharing files via `ACTION_SEND` / `ACTION_SEND_MULTIPLE` now queues URIs directly and lets you send them to a selected peer or manual IP.
+
 ## [0.2.0-m2] - 2026-12-29
 ### Added
 - **Encrypted TCP Transfer Engine (`TransferProtocol`, `TransferServer`)**: ECDH P-256 `HELLO` → HKDF-SHA256 → AES-256-GCM AEAD stream + 6-digit SAS pairing handshake.
