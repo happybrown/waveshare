@@ -13,7 +13,7 @@ android {
     namespace = "com.waveshare.app"
     compileSdk = 35
 
-    // APK 파일명: WaveShare-<versionName>-<buildType>.apk (예: WaveShare-0.7.0-release.apk)
+    // APK 파일명: WaveShare-<versionName>-<buildType>.apk (예: WaveShare-0.8.0-release.apk)
     base {
         archivesName.set("WaveShare-$appVersion")
     }
