@@ -143,38 +143,6 @@ object FileNames {
     }
 }
 
-enum class FileSort { NAME, SIZE, DATE }
-
-data class FileEntryInfo(
-    val name: String,
-    val isDirectory: Boolean,
-    val size: Long,
-    val lastModified: Long
-)
-
-/**
- * Folders always first; then the chosen key. Name sort is case-insensitive.
- * SIZE/DATE default to descending (largest/newest first); [ascending]
- * flips the primary key direction.
- */
-fun sortFileEntries(
-    entries: List<FileEntryInfo>,
-    sort: FileSort,
-    ascending: Boolean = sort == FileSort.NAME
-): List<FileEntryInfo> {
-    val byName = compareBy<FileEntryInfo> { it.name.lowercase(Locale.ROOT) }
-    val comparator = when (sort) {
-        FileSort.NAME -> if (ascending) byName else byName.reversed()
-        FileSort.SIZE ->
-            if (ascending) compareBy<FileEntryInfo> { it.size }.then(byName)
-            else compareByDescending<FileEntryInfo> { it.size }.then(byName)
-        FileSort.DATE ->
-            if (ascending) compareBy<FileEntryInfo> { it.lastModified }.then(byName)
-            else compareByDescending<FileEntryInfo> { it.lastModified }.then(byName)
-    }
-    return entries.sortedWith(compareByDescending<FileEntryInfo> { it.isDirectory }.then(comparator))
-}
-
 enum class ConflictPolicy { OVERWRITE, SKIP, RENAME }
 
 /**
