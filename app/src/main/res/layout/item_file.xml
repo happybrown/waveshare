@@ -16,6 +16,15 @@
         android:paddingHorizontal="16dp"
         android:paddingVertical="10dp">
 
+        <ImageView
+            android:id="@+id/imgFileThumb"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@null"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/txtFileIcon"
             android:layout_width="48dp"
