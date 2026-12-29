@@ -3,6 +3,11 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.7.0] - 2026-12-29
+### Changed
+- **Launcher icon**: Replaced vector icon with the new WaveShare wave-and-folder commercial icon across `mdpi`~`xxxhdpi` (`ic_launcher.png` / `ic_launcher_round.png`) and API 26+ adaptive icons (`ic_launcher_fg_art.png`).
+- **Version bump**: `versionCode = 6`, `versionName = "0.7.0"`.
+
 ## [0.6.0] - 2026-12-29
 ### Added
 - **PR #9 integration**: Custom WaveShare launcher icon (`mipmap-anydpi`/`v26`), dialog string extraction (`strings.xml`), unknown-size content URI temp-file fallback, and API 23+ `values-night-v23/themes.xml` cleanup.
