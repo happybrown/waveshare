@@ -1,8 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.WaveShare" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#1F6F5B</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">#3E8E7E</item>
+        <item name="colorPrimary">@color/ws_primary</item>
+        <item name="colorOnPrimary">@color/ws_on_primary</item>
+        <item name="colorPrimaryContainer">@color/ws_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/ws_on_primary_container</item>
+        <item name="colorSecondary">@color/ws_secondary</item>
+        <item name="colorOnSecondary">@color/ws_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/ws_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/ws_on_secondary_container</item>
+        <item name="colorTertiary">@color/ws_tertiary</item>
+        <item name="colorOnTertiary">@color/ws_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/ws_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/ws_on_tertiary_container</item>
+        <item name="android:colorBackground">@color/ws_background</item>
+        <item name="colorOnBackground">@color/ws_on_background</item>
+        <item name="colorSurface">@color/ws_surface</item>
+        <item name="colorOnSurface">@color/ws_on_surface</item>
+        <item name="colorSurfaceVariant">@color/ws_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/ws_on_surface_variant</item>
+        <item name="colorOutline">@color/ws_outline</item>
+        <item name="colorOutlineVariant">@color/ws_outline_variant</item>
+        <item name="colorError">@color/ws_error</item>
+        <item name="colorOnError">@color/ws_on_error</item>
+        <item name="colorErrorContainer">@color/ws_error_container</item>
+        <item name="colorOnErrorContainer">@color/ws_on_error_container</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="materialButtonStyle">@style/Widget.WaveShare.Button</item>
+        <item name="materialCardViewStyle">@style/Widget.WaveShare.Card</item>
+    </style>
+
+    <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">
+        <item name="android:minHeight">52dp</item>
+        <item name="cornerRadius">16dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <style name="Widget.WaveShare.Card" parent="Widget.Material3.CardView.Elevated">
+        <item name="cardCornerRadius">24dp</item>
+        <item name="cardElevation">1dp</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">?attr/colorOutlineVariant</item>
+    </style>
+
+    <style name="TextAppearance.WaveShare.Display" parent="TextAppearance.Material3.HeadlineLarge">
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">-0.01</item>
+    </style>
+    <style name="TextAppearance.WaveShare.Title" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="TextAppearance.WaveShare.Body" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:lineSpacingMultiplier">1.25</item>
+    </style>
+    <style name="TextAppearance.WaveShare.Caption" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:lineSpacingMultiplier">1.3</item>
     </style>
 </resources>

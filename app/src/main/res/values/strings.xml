@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WaveShare</string>
+    <string name="tagline">같은 Wi-Fi에서 빠르고 안전하게</string>
+    <string name="settings">설정</string>
+    <string name="exit">종료</string>
+    <string name="device_badge_placeholder">기기 정보 확인 중</string>
+    <string name="my_ip_placeholder">내 IP 확인 중…</string>
+    <string name="section_send">파일 보내기</string>
+    <string name="section_send_subtitle">주변 기기를 눌러 바로 보낼 수 있어요</string>
+    <string name="status_waiting">주변 기기 대기 중</string>
+    <string name="peers_empty_title">아직 발견된 기기가 없어요</string>
+    <string name="peers_empty_hint">상대 기기에서 WaveShare를 열고 같은 Wi-Fi에 연결해 주세요</string>
+    <string name="scan_stop">탐색 중지</string>
+    <string name="scan_restart">주변 기기 다시 찾기</string>
+    <string name="scan_pick_peer">기기 선택해서 파일 보내기 (%1$d대)</string>
+    <string name="manual_connect">IP 직접 연결</string>
+    <string name="send_clipboard">클립보드 전송</string>
+    <string name="section_storage">저장 위치 · 전송 기록</string>
+    <string name="save_path_default">저장 위치: Download/WaveShare (기본값)</string>
+    <string name="pick_folder">원하는 저장 폴더 선택</string>
+    <string name="history_title">최근 전송 기록</string>
+    <string name="history_clear">기록 지우기</string>
+    <string name="history_empty">전송 기록이 없어요\n첫 전송을 마치면 여기에 남아요</string>
+    <string name="peer_send_cd">%1$s에 파일 보내기</string>
+    <string name="progress_cd">전송 진행률</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ws_primary">#6FD8B8</color>
+    <color name="ws_on_primary">#00382B</color>
+    <color name="ws_primary_container">#00513F</color>
+    <color name="ws_on_primary_container">#B9E9DA</color>
+    <color name="ws_secondary">#A2D2BF</color>
+    <color name="ws_on_secondary">#0A3529</color>
+    <color name="ws_secondary_container">#274E40</color>
+    <color name="ws_on_secondary_container">#C9E9DC</color>
+    <color name="ws_tertiary">#A8CFDC</color>
+    <color name="ws_on_tertiary">#12333C</color>
+    <color name="ws_tertiary_container">#1E4C59</color>
+    <color name="ws_on_tertiary_container">#C3E7F0</color>
+    <color name="ws_background">#0E1512</color>
+    <color name="ws_on_background">#DEE7E1</color>
+    <color name="ws_surface">#0E1512</color>
+    <color name="ws_on_surface">#DEE7E1</color>
+    <color name="ws_surface_variant">#3F4C46</color>
+    <color name="ws_on_surface_variant">#BCC9C2</color>
+    <color name="ws_outline">#89968F</color>
+    <color name="ws_outline_variant">#3F4C46</color>
+    <color name="ws_error">#FFB4AB</color>
+    <color name="ws_on_error">#690005</color>
+    <color name="ws_error_container">#93000A</color>
+    <color name="ws_on_error_container">#FFDAD6</color>
+</resources>

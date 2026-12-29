@@ -21,7 +21,10 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.waveshare.app.R
+import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
@@ -84,6 +87,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Dynamic color on Android 12+; safely no-ops on older devices (minSdk 22).
+        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -167,14 +172,11 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     discovery.peers.collect { peers ->
                         latestPeers = peers
-                        if (peers.isEmpty()) {
-                            binding.txtPeers.text = "발견된 주변 기기 없음\n(같은 Wi-Fi 연결 확인)"
-                            binding.btnToggleScan.text = if (scanning) "탐색 중지" else "주변 기기 다시 찾기"
-                        } else {
-                            binding.txtPeers.text = peers.joinToString("\n") {
-                                "• ${it.displayName} (${it.ipAddress}:${it.transferPort})"
-                            }
-                            binding.btnToggleScan.text = "기기 선택해서 파일 보내기 (${peers.size}대)"
+                        renderPeerList(peers)
+                        binding.btnToggleScan.text = when {
+                            peers.isNotEmpty() -> getString(R.string.scan_pick_peer, peers.size)
+                            scanning -> getString(R.string.scan_stop)
+                            else -> getString(R.string.scan_restart)
                         }
                     }
                 }
@@ -197,6 +199,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         handleShareIntent(intent)
+    }
+
+    /** Tappable peer rows; empty state stays visible until a device appears. */
+    private fun renderPeerList(peers: List<PeerDevice>) {
+        binding.peerList.removeAllViews()
+        binding.txtPeers.visibility = if (peers.isEmpty()) View.VISIBLE else View.GONE
+        if (peers.isEmpty()) {
+            binding.txtPeers.text =
+                getString(R.string.peers_empty_title) + "\n" + getString(R.string.peers_empty_hint)
+            return
+        }
+        peers.forEach { peer ->
+            val row = ItemPeerBinding.inflate(layoutInflater, binding.peerList, false)
+            row.txtPeerName.text = peer.displayName
+            row.txtPeerMeta.text = listOf(peer.model, peer.ipAddress)
+                .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+            row.root.contentDescription = getString(R.string.peer_send_cd, peer.displayName)
+            row.root.setOnClickListener { proceedToSendOrPick(peer) }
+            binding.peerList.addView(row.root)
+        }
     }
 
     private fun updateTransferProgressUi(p: com.waveshare.app.transfer.TransferProgress) {
@@ -400,7 +422,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderHistory() {
         val records = historyStore.load()
         if (records.isEmpty()) {
-            binding.txtHistory.text = "전송 기록 없음"
+            binding.txtHistory.text = getString(R.string.history_empty)
             return
         }
         val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
