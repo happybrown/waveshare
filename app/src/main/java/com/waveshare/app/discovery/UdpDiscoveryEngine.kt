@@ -62,11 +62,17 @@ class UdpDiscoveryEngine(
 
         // Created before either job starts, so the beacon never races a null socket
         // and stop() closes the exact instance the listener is blocked on.
-        val s = DatagramSocket(null).apply {
-            reuseAddress = true
-            broadcast = true
-            bind(InetSocketAddress(discoveryPort))
-            soTimeout = 1000
+        val s = try {
+            DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress(discoveryPort))
+                soTimeout = 1000
+            }
+        } catch (e: Exception) {
+            multicastLock?.takeIf { it.isHeld }?.release()
+            multicastLock = null
+            throw e
         }
         socket = s
         listenJob = scope.launch(Dispatchers.IO) {
