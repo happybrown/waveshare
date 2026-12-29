@@ -51,6 +51,18 @@ class UdpDiscoveryEngine(
     private var listenJob: Job? = null
     private var socket: DatagramSocket? = null
 
+    /** Set when the beacon should go out right away (e.g. the display name just changed). */
+    @Volatile
+    private var announceRequested = false
+
+    /**
+     * Sends the next beacon immediately instead of waiting out the 1.5s interval, so a
+     * changed [deviceNameProvider] value reaches nearby devices right away.
+     */
+    fun requestAnnounce() {
+        announceRequested = true
+    }
+
     @Synchronized
     fun start(scope: CoroutineScope): Boolean {
         if (beaconJob != null) return true
@@ -127,7 +139,13 @@ class UdpDiscoveryEngine(
                     // Best-effort beacon; user can fall back to QR/IP pairing.
                 }
                 evictStalePeers()
-                delay(BEACON_INTERVAL_MS)
+                // Sleep in small slices so requestAnnounce() wakes the beacon quickly.
+                var waited = 0L
+                while (isActive && waited < BEACON_INTERVAL_MS && !announceRequested) {
+                    delay(ANNOUNCE_POLL_MS)
+                    waited += ANNOUNCE_POLL_MS
+                }
+                announceRequested = false
             }
         }
         return true
@@ -139,6 +157,7 @@ class UdpDiscoveryEngine(
         listenJob?.cancel()
         beaconJob = null
         listenJob = null
+        announceRequested = false
         socket?.close()
         socket = null
         multicastLock?.takeIf { it.isHeld }?.release()
@@ -165,6 +184,7 @@ class UdpDiscoveryEngine(
         const val DEFAULT_DISCOVERY_PORT = 48555
         const val DEFAULT_TRANSFER_PORT = 48556
         private const val BEACON_INTERVAL_MS = 1500L
+        private const val ANNOUNCE_POLL_MS = 100L
         private const val STALE_TIMEOUT_MS = 6000L
     }
 }

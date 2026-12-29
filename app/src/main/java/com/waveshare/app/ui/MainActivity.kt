@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -27,10 +28,7 @@ import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.webkit.MimeTypeMap
-import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -45,7 +43,6 @@ import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.databinding.ItemRecentFileBinding
-import com.waveshare.app.databinding.ViewUpdateSettingBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
@@ -59,6 +56,7 @@ import com.waveshare.app.update.UpdateCheck
 import com.waveshare.app.update.UpdateDownload
 import com.waveshare.app.update.UpdateSheet
 import com.waveshare.app.util.AllFilesAccess
+import com.waveshare.app.util.AppPreferences
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
@@ -100,6 +98,13 @@ class MainActivity : AppCompatActivity() {
     private var dotAnimator: ObjectAnimator? = null
     private var lastPeerSignature: List<String> = emptyList()
 
+    /** Keeps the home screen in step when Settings changes the name other devices see. */
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AppPreferences.KEY_DEVICE_ALIAS || key == AppPreferences.KEY_DEVICE_NAME_LEGACY) {
+            runOnUiThread { refreshIdentity() }
+        }
+    }
+
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* optional */ }
@@ -114,7 +119,7 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE).edit()
                     .putString(TransferForegroundService.KEY_FOLDER_URI, uri.toString()).apply()
             }
-            val label = uri.lastPathSegment ?: uri.toString()
+            val label = folderLabel(uri)
             val suffix = if (persisted) "" else getString(R.string.main_save_path_permission_failed)
             binding.txtSavePath.text = getString(R.string.main_save_path_format, label + suffix)
         }
@@ -157,14 +162,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         renderHistory()
-
-        getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-            .getString(TransferForegroundService.KEY_FOLDER_URI, null)
-            ?.let { saved ->
-                selectedFolderUri = Uri.parse(saved)
-                val label = selectedFolderUri?.lastPathSegment ?: saved
-                binding.txtSavePath.text = getString(R.string.main_save_path_format, label)
-            }
+        refreshSavePathLabel()
+        refreshIdentity()
 
         binding.btnPickFolder.setOnClickListener {
             try {
@@ -182,8 +181,10 @@ class MainActivity : AppCompatActivity() {
             renderHistory()
             Toast.makeText(this, R.string.history_cleared, Toast.LENGTH_SHORT).show()
         }
-        binding.btnHelp.setOnClickListener { showHelpDialog(firstRun = false) }
-        binding.btnSettings.setOnClickListener { showSettingsDialog() }
+        binding.btnHelp.setOnClickListener { HelpDialog.show(this, firstRun = false) }
+        binding.btnSettings.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
         binding.btnExit.setOnClickListener { showExitConfirmDialog() }
         binding.txtMyIp.setOnClickListener { copyMyIp() }
         binding.btnGrantAllFiles.setOnClickListener {
@@ -217,8 +218,7 @@ class MainActivity : AppCompatActivity() {
         binding.catRecent.setOnClickListener { openFilesCategory("recent") }
 
         // Nearby share toggle: remembered, default OFF on a fresh launch.
-        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-        shareEnabled = prefs.getBoolean(KEY_SHARE_ENABLED, false)
+        shareEnabled = AppPreferences.isSharingEnabled(this)
         binding.switchShare.isChecked = shareEnabled
         applyShareState(shareEnabled, persist = false, animate = false)
         binding.switchShare.setOnCheckedChangeListener { _, checked ->
@@ -253,9 +253,9 @@ class MainActivity : AppCompatActivity() {
 
         handleShareIntent(intent)
         if (savedInstanceState == null && pendingShareUris.isEmpty() &&
-            !prefs.getBoolean(KEY_HELP_DISMISSED, false)
+            HelpDialog.shouldShowOnLaunch(this)
         ) {
-            showHelpDialog(firstRun = true)
+            HelpDialog.show(this, firstRun = true)
         }
 
         // Silent in-app update check: at most once per 12h on launch, network errors ignored.
@@ -671,10 +671,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyShareState(enabled: Boolean, persist: Boolean, animate: Boolean = true) {
         shareEnabled = enabled
-        if (persist) {
-            getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-                .edit().putBoolean(KEY_SHARE_ENABLED, enabled).apply()
-        }
+        if (persist) AppPreferences.setSharingEnabled(this, enabled)
         if (animate) animatePanelChange()
         binding.panelSharing.visibility = if (enabled) View.VISIBLE else View.GONE
         binding.shareOffHint.visibility = if (enabled) View.GONE else View.VISIBLE
@@ -738,31 +735,6 @@ class MainActivity : AppCompatActivity() {
                 start()
             }
         }
-    }
-
-    /** First-run 3-step guide; reopenable anytime from the help button. */
-    private fun showHelpDialog(firstRun: Boolean) {
-        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-        val padding = (24 * resources.displayMetrics.density).toInt()
-        val dontShow = CheckBox(this).apply {
-            text = getString(R.string.help_dont_show_again)
-            visibility = if (firstRun) View.VISIBLE else View.GONE
-        }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding / 2, padding, 0)
-            addView(TextView(this@MainActivity).apply { text = getString(R.string.help_body) })
-            addView(dontShow)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.help_title)
-            .setView(content)
-            .setPositiveButton(if (firstRun) R.string.help_start else R.string.help_close) { _, _ ->
-                if (firstRun && dontShow.isChecked) {
-                    prefs.edit().putBoolean(KEY_HELP_DISMISSED, true).apply()
-                }
-            }
-            .show()
     }
 
     private fun copyMyIp() {
@@ -1011,6 +983,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(prefsListener)
+        // Settings may have turned background receiving on/off while we were in the back stack.
+        syncSharingStateFromPrefs()
         if (shareEnabled) {
             scanning = discovery.start(lifecycleScope)
             scanFailed = !scanning
@@ -1026,13 +1002,49 @@ class MainActivity : AppCompatActivity() {
         refreshCategoryCounts()
         refreshRecentFiles()
         renderHistory()
+        refreshSavePathLabel()
+        refreshIdentity()
     }
 
-    private fun currentDeviceName(): String {
-        val custom = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-            .getString(TransferForegroundService.KEY_DEVICE_ALIAS, null)?.trim()
-        return if (!custom.isNullOrEmpty()) custom else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    /** Mirrors the sharing pref Settings may have changed; the switch listener applies it. */
+    private fun syncSharingStateFromPrefs() {
+        val enabled = AppPreferences.isSharingEnabled(this)
+        if (binding.switchShare.isChecked != enabled) {
+            binding.switchShare.isChecked = enabled
+        }
     }
+
+    /** "primary:Download/WaveShare" → "Download/WaveShare" for the home label. */
+    private fun folderLabel(uri: Uri): String {
+        val segment = uri.lastPathSegment ?: uri.toString()
+        return segment.substringAfter(':', segment)
+    }
+
+    /** Reloads the save-folder label after the folder may have changed in Settings. */
+    private fun refreshSavePathLabel() {
+        val saved = getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
+            .getString(TransferForegroundService.KEY_FOLDER_URI, null)
+        if (saved == null) {
+            selectedFolderUri = null
+            binding.txtSavePath.text = getString(R.string.main_save_path_default)
+            return
+        }
+        val uri = runCatching { Uri.parse(saved) }.getOrNull() ?: return
+        selectedFolderUri = uri
+        binding.txtSavePath.text = getString(R.string.main_save_path_format, folderLabel(uri))
+    }
+
+    /** Shows the name nearby devices see and, while sharing is on, announces a change right away. */
+    private fun refreshIdentity() {
+        binding.txtMyName.text = getString(R.string.main_my_name_format, currentDeviceName())
+        if (shareEnabled) {
+            discovery.requestAnnounce()
+            TransferForegroundService.refreshNotification(this)
+        }
+    }
+
+    /** What other devices see: the name set in Settings, else the device model. */
+    private fun currentDeviceName(): String = AppPreferences.effectiveDisplayName(this)
 
     private fun renderHistory() {
         val records = historyStore.load()
@@ -1069,90 +1081,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSettingsDialog() {
-        val prefs = getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE)
-        val updatePrefs = getSharedPreferences(UpdateCheck.PREFS_NAME, MODE_PRIVATE)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 8)
-        }
-        val aliasInput = EditText(this).apply {
-            hint = getString(R.string.dialog_settings_alias_hint)
-            setText(prefs.getString(TransferForegroundService.KEY_DEVICE_ALIAS, ""))
-            setSingleLine()
-        }
-        container.addView(aliasInput)
-
-        val updateRow = ViewUpdateSettingBinding.inflate(layoutInflater, container, false)
-        container.addView(updateRow.root)
-
-        val versionName = UpdateCheck.installedVersion(this)
-        updateRow.txtUpdateCurrent.text = getString(R.string.settings_update_current, versionName)
-
-        fun renderUpdateState() {
-            val state = UpdateCheck.state(updatePrefs)
-            updateRow.txtUpdateState.text = when {
-                state.answeredAt <= 0L -> getString(R.string.settings_update_state_never)
-                state.skipped != null && state.latest == state.skipped ->
-                    getString(R.string.settings_update_state_skipped, state.latest)
-                state.latest != null && UpdateCheck.compare(state.latest, versionName) > 0 ->
-                    getString(R.string.settings_update_state_newer, state.latest)
-                state.latest != null ->
-                    getString(R.string.settings_update_state_latest, formatCheckTime(state.answeredAt))
-                else -> getString(R.string.settings_update_state_never)
-            }
-        }
-        renderUpdateState()
-
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.dialog_settings_title, versionName))
-            .setView(container)
-            .setNegativeButton(R.string.action_cancel, null)
-            .setPositiveButton(R.string.action_save) { _, _ ->
-                val alias = aliasInput.text.toString().trim()
-                prefs.edit()
-                    .putString(TransferForegroundService.KEY_DEVICE_ALIAS, alias)
-                    .apply()
-                Toast.makeText(this, R.string.toast_settings_saved, Toast.LENGTH_SHORT).show()
-            }
-            .create()
-
-        updateRow.btnCheckUpdate.setOnClickListener {
-            updateRow.btnCheckUpdate.isEnabled = false
-            updateRow.txtUpdateState.text = getString(R.string.settings_update_checking)
-            UpdateCheck.checkNow(updatePrefs, lifecycleScope, versionName, korean = wantsKorean()) { result ->
-                updateRow.btnCheckUpdate.isEnabled = true
-                renderUpdateState()
-                when (result) {
-                    is UpdateCheck.Result.Newer -> {
-                        UpdateCheck.told(updatePrefs, result.release)
-                        if (!isFinishing && !isDestroyed) {
-                            UpdateSheet.show(this, result.release, updatePrefs) { renderUpdateState() }
-                        }
-                    }
-                    UpdateCheck.Result.Latest -> Toast.makeText(
-                        this,
-                        getString(R.string.update_check_latest, versionName),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    UpdateCheck.Result.Failed -> Toast.makeText(
-                        this,
-                        R.string.update_check_failed,
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-
-        dialog.show()
-    }
-
-    private fun formatCheckTime(millis: Long): String =
-        SimpleDateFormat("M월 d일 HH:mm", Locale.getDefault()).format(Date(millis))
-
-    /** Korean release notes when the device language is Korean (the app's own copy is Korean). */
-    private fun wantsKorean(): Boolean = Locale.getDefault().language == "ko"
-
     private fun showExitConfirmDialog() {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_exit_title)
@@ -1165,6 +1093,9 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
+
+    /** Korean release notes when the device language is Korean (the app's own copy is Korean). */
+    private fun wantsKorean(): Boolean = Locale.getDefault().language == "ko"
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -1185,6 +1116,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(prefsListener)
         discovery.stop()
         scanning = false
         dotAnimator?.cancel()
@@ -1240,8 +1173,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_LAST_PEER_IP = "last_peer_ip"
-        private const val KEY_HELP_DISMISSED = "help_dismissed"
-        private const val KEY_SHARE_ENABLED = "share_enabled"
         private const val STATE_PENDING_URIS = "state_pending_uris"
     }
 }

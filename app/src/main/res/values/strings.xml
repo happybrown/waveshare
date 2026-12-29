@@ -73,15 +73,11 @@
     <string name="dialog_pair_more_files">\n• 외 %1$d개</string>
     <string name="dialog_pair_reject">거절</string>
     <string name="dialog_pair_accept">받기</string>
-    <string name="dialog_settings_title">앱 설정 (v%1$s)</string>
-    <string name="dialog_settings_alias_hint">내 기기 별명 (예: 거실 갤럭시탭 A6)</string>
-    <string name="dialog_settings_background">앱을 닫아도 파일 받기 유지</string>
     <string name="dialog_exit_title">WaveShare 종료</string>
     <string name="dialog_exit_message">앱을 완전히 종료할까요? 파일 받기도 함께 멈춰요.</string>
     <string name="dialog_exit_confirm">완전 종료</string>
     <string name="action_cancel">취소</string>
     <string name="action_save">저장</string>
-    <string name="toast_settings_saved">설정이 저장되었습니다.</string>
     <!-- File manager -->
     <string name="files_open">내 폴더 열기</string>
     <string name="files_title">파일</string>

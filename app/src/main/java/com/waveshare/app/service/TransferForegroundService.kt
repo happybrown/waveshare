@@ -23,6 +23,7 @@ import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.transfer.TransferServer
 import com.waveshare.app.ui.MainActivity
+import com.waveshare.app.util.AppPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,12 +64,23 @@ class TransferForegroundService : Service() {
         super.onCreate()
         storage = StorageAdapter(this)
         createChannel()
-        startForeground(NOTIF_ID, buildNotification("수신 대기 중 (:${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT})", 0, false))
+        startForeground(NOTIF_ID, buildNotification(waitingText(), 0, false))
         acquireLocks()
         startServer()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_REFRESH_NAME) {
+            // Display name changed in Settings: refresh the idle line in the notification.
+            val busy = _progress.value?.active == true || _pendingPair.value != null
+            if (!busy) updateNotification(waitingText(), 0, false)
+        }
+        return START_STICKY
+    }
+
+    /** Idle notification line: the name other devices see + the listening port. */
+    private fun waitingText(): String =
+        "${AppPreferences.effectiveDisplayName(this)} · 수신 대기 중 (:${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT})"
 
     private fun savedTreeUri(): Uri? {
         val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FOLDER_URI, null)
@@ -90,9 +102,8 @@ class TransferForegroundService : Service() {
         val srv = TransferServer(
             port = UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT,
             receiverNameProvider = {
-                val custom = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getString(KEY_DEVICE_ALIAS, null)?.trim()
-                if (!custom.isNullOrEmpty()) custom else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                // What the sender sees as this device in the HELLO reply: custom name, else Build.MODEL.
+                AppPreferences.effectiveDisplayName(this)
             },
             stagingDirProvider = { stagingDir() },
             onPairRequest = { req ->
@@ -248,6 +259,7 @@ class TransferForegroundService : Service() {
         const val KEY_DEVICE_ALIAS = "device_alias"
         const val KEY_BACKGROUND_ENABLED = "bg_enabled"
 
+        private const val ACTION_REFRESH_NAME = "com.waveshare.app.action.REFRESH_NAME"
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001
         private const val PAIR_PROMPT_TIMEOUT_MS = 60_000L
@@ -270,6 +282,20 @@ class TransferForegroundService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, TransferForegroundService::class.java))
+        }
+
+        /**
+         * Re-renders the idle notification with the current display name. Called when the
+         * name is edited in Settings while sharing is on; safe to call only while sharing is on.
+         */
+        fun refreshNotification(context: Context) {
+            val intent = Intent(context, TransferForegroundService::class.java)
+                .setAction(ACTION_REFRESH_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 }
