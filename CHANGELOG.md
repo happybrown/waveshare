@@ -15,6 +15,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 - Includes PR #5 (hardening), PR #6 (Material3 UI polish), PR #7 (first-run onboarding & tap-to-copy IP), PR #8 (dark-mode status bar & `Locale.US`), and PR #10 (simplified CI workflow).
 
 ## [Unreleased]
+### Added
+- **Wave 2 UI polish — flagship motion, counts & empty states**:
+  - Smooth `AutoTransition` glide when toggling `주변 공유` on/off, pulsing live scan dot, and staggered rise-in for newly discovered peer cards.
+  - Rounded `<ripple>` touch feedback (`bg_ripple_card/row/tile/pill`) on category tiles, quick-access tiles, file rows/grid cells and peer cards.
+  - Real MediaStore category counts under the home category tiles (`128개`, or `—` until storage permission is granted) and a refined `내 저장소` hero card (pill % badge, tabular used GB, "전체 중 남음" line, 10dp Ocean track).
+  - Custom Ocean vector empty-state spot illustrations (`ic_empty_folder`, `ic_empty_search`, `ic_empty_trash`, `ic_empty_radar`, `ic_empty_star`) wired into nearby peers and file-manager empty states.
+  - Color-coded extension micro-tags (`PDF`, `ZIP`, `APK`, `MP3`, `HWP`…) with tabular metadata and friendly relative dates (`2.4 MB · 오늘`) on file rows; circular favorite star badge in grid view; device avatar with live dot and status line on peer cards; file-manager title bar with item count and hairline divider.
+  - Dark-mode palette contrast audit (`values-night/colors.xml`).
+
 ### Changed
 - **Launcher icon**: adaptive icon (Wi-Fi mark on the primary color) replaces the `@android:drawable/ic_menu_share` placeholder; a legacy vector covers API 22~25.
 - **Dialog strings** (IP connect, peer picker, incoming pair request, settings, exit) moved into `strings.xml`.

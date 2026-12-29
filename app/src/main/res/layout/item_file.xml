@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="6dp"
-    android:foreground="?attr/selectableItemBackground"
+    android:foreground="@drawable/bg_ripple_row"
     app:cardCornerRadius="18dp"
     app:cardElevation="0dp"
     app:strokeColor="@color/ws_stroke"
@@ -20,8 +20,8 @@
         android:paddingVertical="10dp">
 
         <FrameLayout
-            android:layout_width="44dp"
-            android:layout_height="44dp">
+            android:layout_width="48dp"
+            android:layout_height="48dp">
 
             <ImageView
                 android:id="@+id/imgFileThumb"
@@ -42,6 +42,26 @@
                 android:gravity="center"
                 android:importantForAccessibility="no"
                 android:textSize="22sp" />
+
+            <TextView
+                android:id="@+id/txtFileExt"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:background="@drawable/bg_ext_tag"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:importantForAccessibility="no"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:paddingStart="4dp"
+                android:paddingTop="1dp"
+                android:paddingEnd="4dp"
+                android:paddingBottom="1dp"
+                android:textColor="@color/ws_text_secondary"
+                android:textSize="9sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </FrameLayout>
 
         <LinearLayout
@@ -67,6 +87,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
                 android:maxLines="1"
                 android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
         </LinearLayout>

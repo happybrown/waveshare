@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="88dp"
+    android:height="88dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Soft ocean halo -->
+    <path
+        android:fillColor="@color/ws_accent_soft"
+        android:pathData="M48,8C70.1,8 88,25.9 88,48C88,70.1 70.1,88 48,88C25.9,88 8,70.1 8,48C8,25.9 25.9,8 48,8Z" />
+    <!-- Open folder -->
+    <path
+        android:fillColor="@color/ws_teal_soft"
+        android:pathData="M25,37C25,34.8 26.8,33 29,33H39.5C40.3,33 41.1,33.3 41.7,33.8L45,36.5H67C69.2,36.5 71,38.3 71,40.5V59.5C71,61.7 69.2,63.5 67,63.5H29C26.8,63.5 25,61.7 25,59.5V37Z"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_accent"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M35,50H61"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_teal"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M35,56H50"
+        android:strokeWidth="3"
+        android:strokeColor="@color/ws_teal"
+        android:strokeLineCap="round" />
+</vector>

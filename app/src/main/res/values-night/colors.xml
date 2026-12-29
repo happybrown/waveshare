@@ -1,66 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- WaveShare Ocean palette (dark) -->
-    <color name="ws_canvas">#0D1117</color>
-    <color name="ws_card">#161B22</color>
-    <color name="ws_subtle">#1F2733</color>
-    <color name="ws_stroke">#273140</color>
-    <color name="ws_divider">#273140</color>
+    <!-- WaveShare Ocean palette (dark) — deepened surfaces + higher-contrast ink for true night-mode legibility -->
+    <color name="ws_canvas">#0B0F14</color>
+    <color name="ws_card">#151B23</color>
+    <color name="ws_subtle">#1E2733</color>
+    <color name="ws_stroke">#2B3645</color>
+    <color name="ws_divider">#2B3645</color>
+    <color name="ws_ripple">#335AA9FF</color>
 
-    <color name="ws_accent">#4DA3FF</color>
-    <color name="ws_accent_pressed">#78B7FF</color>
-    <color name="ws_accent_soft">#14263D</color>
+    <color name="ws_accent">#5AA9FF</color>
+    <color name="ws_accent_pressed">#82BCFF</color>
+    <color name="ws_accent_soft">#152A44</color>
     <color name="ws_teal">#2DD4BF</color>
-    <color name="ws_teal_soft">#122D2D</color>
+    <color name="ws_teal_soft">#10302E</color>
 
-    <color name="ws_text_primary">#F1F5F9</color>
-    <color name="ws_text_secondary">#94A3B8</color>
-    <color name="ws_text_muted">#64748B</color>
+    <color name="ws_text_primary">#F3F6FA</color>
+    <color name="ws_text_secondary">#A3B0C2</color>
+    <color name="ws_text_muted">#7B8AA0</color>
 
-    <color name="ws_danger">#F87171</color>
-    <color name="ws_danger_soft">#3B1515</color>
+    <color name="ws_danger">#FF8A8A</color>
+    <color name="ws_danger_soft">#401818</color>
 
     <!-- Category pastel circles -->
-    <color name="ws_cat_image_bg">#17263F</color>
-    <color name="ws_cat_image_fg">#7FB3FF</color>
-    <color name="ws_cat_video_bg">#251C3D</color>
-    <color name="ws_cat_video_fg">#B794F6</color>
-    <color name="ws_cat_audio_bg">#3A1D2A</color>
-    <color name="ws_cat_audio_fg">#FB7185</color>
-    <color name="ws_cat_doc_bg">#3A2A14</color>
-    <color name="ws_cat_doc_fg">#FBBF24</color>
-    <color name="ws_cat_download_bg">#12302F</color>
-    <color name="ws_cat_download_fg">#2DD4BF</color>
-    <color name="ws_cat_recent_bg">#1B2431</color>
-    <color name="ws_cat_recent_fg">#94A3B8</color>
-    <color name="ws_cat_favorite_bg">#33280F</color>
-    <color name="ws_cat_favorite_fg">#FBBF24</color>
-    <color name="ws_cat_trash_bg">#3B1515</color>
-    <color name="ws_cat_trash_fg">#F87171</color>
+    <color name="ws_cat_image_bg">#16294A</color>
+    <color name="ws_cat_image_fg">#8AB8FF</color>
+    <color name="ws_cat_video_bg">#281E45</color>
+    <color name="ws_cat_video_fg">#C4A5FF</color>
+    <color name="ws_cat_audio_bg">#3D1E2C</color>
+    <color name="ws_cat_audio_fg">#FF8CA0</color>
+    <color name="ws_cat_doc_bg">#3D2C12</color>
+    <color name="ws_cat_doc_fg">#FCC64D</color>
+    <color name="ws_cat_download_bg">#113332</color>
+    <color name="ws_cat_download_fg">#3DDBC6</color>
+    <color name="ws_cat_recent_bg">#222D3C</color>
+    <color name="ws_cat_recent_fg">#A3B0C2</color>
+    <color name="ws_cat_favorite_bg">#3A2D10</color>
+    <color name="ws_cat_favorite_fg">#FCC64D</color>
+    <color name="ws_cat_trash_bg">#401818</color>
+    <color name="ws_cat_trash_fg">#FF8F8F</color>
 
     <!-- Material theme tokens -->
-    <color name="ws_primary">#4DA3FF</color>
+    <color name="ws_primary">#5AA9FF</color>
     <color name="ws_on_primary">#06233F</color>
-    <color name="ws_primary_container">#14263D</color>
-    <color name="ws_on_primary_container">#CBE2FF</color>
+    <color name="ws_primary_container">#152A44</color>
+    <color name="ws_on_primary_container">#D6E8FF</color>
     <color name="ws_secondary">#2DD4BF</color>
-    <color name="ws_on_secondary">#052E2B</color>
-    <color name="ws_secondary_container">#122D2D</color>
-    <color name="ws_on_secondary_container">#B4F1EA</color>
+    <color name="ws_on_secondary">#043330</color>
+    <color name="ws_secondary_container">#10302E</color>
+    <color name="ws_on_secondary_container">#BFF3EC</color>
     <color name="ws_tertiary">#2DD4BF</color>
-    <color name="ws_on_tertiary">#052E2B</color>
-    <color name="ws_tertiary_container">#122D2D</color>
-    <color name="ws_on_tertiary_container">#B4F1EA</color>
-    <color name="ws_background">#0D1117</color>
-    <color name="ws_on_background">#F1F5F9</color>
-    <color name="ws_surface">#161B22</color>
-    <color name="ws_on_surface">#F1F5F9</color>
-    <color name="ws_surface_variant">#1F2733</color>
-    <color name="ws_on_surface_variant">#94A3B8</color>
-    <color name="ws_outline">#64748B</color>
-    <color name="ws_outline_variant">#273140</color>
-    <color name="ws_error">#F87171</color>
-    <color name="ws_on_error">#450A0A</color>
-    <color name="ws_error_container">#3B1515</color>
-    <color name="ws_on_error_container">#FECACA</color>
+    <color name="ws_on_tertiary">#043330</color>
+    <color name="ws_tertiary_container">#10302E</color>
+    <color name="ws_on_tertiary_container">#BFF3EC</color>
+    <color name="ws_background">#0B0F14</color>
+    <color name="ws_on_background">#F3F6FA</color>
+    <color name="ws_surface">#151B23</color>
+    <color name="ws_on_surface">#F3F6FA</color>
+    <color name="ws_surface_variant">#1E2733</color>
+    <color name="ws_on_surface_variant">#A3B0C2</color>
+    <color name="ws_outline">#7B8AA0</color>
+    <color name="ws_outline_variant">#2B3645</color>
+    <color name="ws_error">#FF8A8A</color>
+    <color name="ws_on_error">#4A0D0D</color>
+    <color name="ws_error_container">#401818</color>
+    <color name="ws_on_error_container">#FFD1D1</color>
 </resources>

@@ -47,6 +47,7 @@ import com.waveshare.app.util.resolveConflictName
 import com.waveshare.app.util.sortFileEntries
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -109,6 +110,7 @@ class FilesActivity : AppCompatActivity() {
     private var extFilter: Set<String> = emptySet()
     private var gridView = false
     private var zipSource: Entry? = null
+    private var favoriteUris: MutableSet<String> = mutableSetOf()
 
     private val thumbCache = LruCache<String, Bitmap>(64)
 
@@ -155,6 +157,7 @@ class FilesActivity : AppCompatActivity() {
         groupByDate = p.getBoolean(KEY_GROUP, false)
         gridView = p.getBoolean(KEY_GRID, false)
         rootUri = p.getString(KEY_ROOT, null)?.let { Uri.parse(it) }
+        favoriteUris = favoriteEntries().map { it.uri.toString() }.toMutableSet()
 
         val savedStack = savedInstanceState?.getStringArrayList(STATE_STACK)
         if (!savedStack.isNullOrEmpty()) savedStack.forEach { stack.addLast(Uri.parse(it)) }
@@ -557,18 +560,23 @@ class FilesActivity : AppCompatActivity() {
             }
         }
         visible = if (groupByDate && !gridView) withDateHeaders(list) else list
-        binding.txtFilesEmpty.text = getString(
-            when {
-                visible.isNotEmpty() -> R.string.files_empty
-                mode == Mode.TRASH -> R.string.files_trash_empty
-                mode == Mode.FAVORITES -> R.string.files_favorites_empty
-                mode == Mode.HOME || mode == Mode.RECENT -> R.string.files_recent_empty
-                mode == Mode.BROWSE && stack.isEmpty() -> R.string.files_no_root
-                entries.isEmpty() -> R.string.files_empty
-                else -> R.string.files_no_results
-            }
+        binding.txtFilesCount.text = getString(
+            R.string.files_item_count,
+            visible.count { it.header == null }
         )
-        binding.txtFilesEmpty.visibility =
+        val emptyState = when {
+            mode == Mode.TRASH -> R.string.files_trash_empty to R.drawable.ic_empty_trash
+            mode == Mode.FAVORITES -> R.string.files_favorites_empty to R.drawable.ic_empty_star
+            mode == Mode.HOME || mode == Mode.RECENT ->
+                R.string.files_recent_empty to R.drawable.ic_empty_folder
+            mode == Mode.BROWSE && stack.isEmpty() ->
+                R.string.files_no_root to R.drawable.ic_empty_folder
+            entries.isEmpty() -> R.string.files_empty to R.drawable.ic_empty_folder
+            else -> R.string.files_no_results to R.drawable.ic_empty_search
+        }
+        binding.txtFilesEmpty.text = getString(emptyState.first)
+        binding.imgFilesEmpty.setImageResource(emptyState.second)
+        binding.emptyFilesState.visibility =
             if (visible.isEmpty()) View.VISIBLE else View.GONE
         notifyAdapters()
     }
@@ -646,10 +654,27 @@ class FilesActivity : AppCompatActivity() {
     private fun metaText(entry: Entry): String = when {
         mode == Mode.ZIP -> "${FileNames.formatSize(entry.size)} · ${getString(R.string.files_zip_entry_meta)}"
         entry.isDirectory -> getString(R.string.files_folder_meta)
-        else -> {
-            val ext = FileNames.extensionOf(entry.name)
-            val extPart = if (showExtension && ext.isNotEmpty()) "${ext.uppercase(Locale.ROOT)} · " else ""
-            "$extPart${FileNames.formatSize(entry.size)} · ${formatDate(entry.modified)}"
+        else -> "${FileNames.formatSize(entry.size)} · ${relativeDate(entry.modified)}"
+    }
+
+    /** Friendly 1-line date: 오늘 / 어제 / M월 d일 / yyyy. M. d. */
+    private fun relativeDate(millis: Long): String {
+        if (millis <= 0) return "-"
+        val now = Calendar.getInstance()
+        val todayStart = (now.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val dayMs = 24L * 60L * 60L * 1000L
+        val then = Calendar.getInstance().apply { timeInMillis = millis }
+        return when {
+            millis >= todayStart -> getString(R.string.files_date_today)
+            millis >= todayStart - dayMs -> getString(R.string.files_date_yesterday)
+            then.get(Calendar.YEAR) == now.get(Calendar.YEAR) ->
+                SimpleDateFormat("M월 d일", Locale.KOREA).format(Date(millis))
+            else -> SimpleDateFormat("yyyy. M. d.", Locale.KOREA).format(Date(millis))
         }
     }
 
@@ -678,6 +703,7 @@ class FilesActivity : AppCompatActivity() {
             row.txtFileIcon.backgroundTintList = ColorStateList.valueOf(iconTintFor(entry))
             row.txtFileName.text = displayName(entry)
             row.txtFileMeta.text = metaText(entry)
+            bindExtTag(entry, row.txtFileExt)
             row.chkFileSelected.isChecked = entry.uri in selected
             row.chkFileSelected.visibility =
                 if (selected.isNotEmpty()) View.VISIBLE else View.INVISIBLE
@@ -699,6 +725,8 @@ class FilesActivity : AppCompatActivity() {
             row.txtGridIcon.text = iconFor(entry)
             row.txtGridIcon.backgroundTintList = ColorStateList.valueOf(iconTintFor(entry))
             row.txtGridName.text = displayName(entry)
+            row.imgGridStar.visibility =
+                if (selected.isEmpty() && entry.uri.toString() in favoriteUris) View.VISIBLE else View.GONE
             row.chkGridSelected.isChecked = entry.uri in selected
             row.chkGridSelected.visibility =
                 if (selected.isNotEmpty()) View.VISIBLE else View.INVISIBLE
@@ -706,6 +734,34 @@ class FilesActivity : AppCompatActivity() {
             bindThumbnail(entry, row.imgGridThumb, row.txtGridIcon)
             return row.root
         }
+    }
+
+    private fun hasThumbnailCandidate(entry: Entry): Boolean {
+        val category = FileNames.categoryOf(entry.name, entry.mime)
+        return !entry.isDirectory && (category == "image" || category == "video") &&
+            mode != Mode.ZIP && mode != Mode.TRASH
+    }
+
+    /** Color-coded extension micro-tag (PDF, ZIP, APK, MP3, HWP…) on rows without a thumbnail. */
+    private fun bindExtTag(entry: Entry, tag: TextView) {
+        val ext = FileNames.extensionOf(entry.name).uppercase(Locale.ROOT)
+        if (entry.isDirectory || hasThumbnailCandidate(entry) || ext.isEmpty() || mode == Mode.ZIP) {
+            tag.visibility = View.GONE
+            return
+        }
+        val category = FileNames.categoryOf(entry.name, entry.mime)
+        val (bgRes, fgRes) = when (category) {
+            "image" -> R.color.ws_cat_image_bg to R.color.ws_cat_image_fg
+            "video" -> R.color.ws_cat_video_bg to R.color.ws_cat_video_fg
+            "audio" -> R.color.ws_cat_audio_bg to R.color.ws_cat_audio_fg
+            "document" -> R.color.ws_cat_doc_bg to R.color.ws_cat_doc_fg
+            "archive" -> R.color.ws_cat_download_bg to R.color.ws_cat_download_fg
+            else -> R.color.ws_subtle to R.color.ws_text_secondary
+        }
+        tag.text = ext.take(4)
+        tag.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
+        tag.setTextColor(ContextCompat.getColor(this, fgRes))
+        tag.visibility = View.VISIBLE
     }
 
     private fun bindThumbnail(entry: Entry, image: ImageView, icon: TextView) {
@@ -1016,7 +1072,7 @@ class FilesActivity : AppCompatActivity() {
                         }
                         MaterialAlertDialogBuilder(this@FilesActivity)
                             .setTitle(entry.name)
-                            .setMessage(text.ifEmpty { getString(R.string.files_empty) })
+                            .setMessage(text.ifEmpty { getString(R.string.files_preview_empty) })
                             .setPositiveButton(R.string.help_close, null)
                             .show()
                     }
@@ -1462,8 +1518,7 @@ class FilesActivity : AppCompatActivity() {
         return (0 until array.length()).mapNotNull { entryFromJson(array.optJSONObject(it) ?: return@mapNotNull null) }
     }
 
-    private fun isFavorite(uri: Uri): Boolean =
-        favoriteEntries().any { it.uri == uri }
+    private fun isFavorite(uri: Uri): Boolean = uri.toString() in favoriteUris
 
     private fun toggleFavorite(entry: Entry) {
         val current = favoriteEntries()
@@ -1472,6 +1527,7 @@ class FilesActivity : AppCompatActivity() {
         } else {
             current + entry
         }
+        favoriteUris = next.map { it.uri.toString() }.toMutableSet()
         val array = JSONArray()
         next.forEach { array.put(entryJson(it)) }
         saveJsonList(KEY_FAVORITES, array)

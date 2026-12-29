@@ -29,18 +29,33 @@
             app:srcCompat="@drawable/ic_back"
             app:tint="@color/ws_text_primary" />
 
-        <TextView
-            android:id="@+id/txtFilesPath"
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="@string/files_title"
-            android:textAppearance="@style/TextAppearance.WaveShare.Title"
-            android:textSize="19sp" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/txtFilesPath"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/files_title"
+                android:textAppearance="@style/TextAppearance.WaveShare.Title"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/txtFilesCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:fontFeatureSettings="tnum"
+                android:textAppearance="@style/TextAppearance.WaveShare.Caption"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnFilesSort"
@@ -70,6 +85,12 @@
             app:srcCompat="@drawable/ic_more"
             app:tint="@color/ws_text_primary" />
     </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="4dp"
+        android:background="@color/ws_divider" />
 
     <!-- Pill search bar -->
     <androidx.appcompat.widget.AppCompatEditText
@@ -272,17 +293,35 @@
             android:verticalSpacing="4dp"
             android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/txtFilesEmpty"
+        <LinearLayout
+            android:id="@+id/emptyFilesState"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:gravity="center"
-            android:padding="32dp"
-            android:text="@string/files_empty"
-            android:textAppearance="@style/TextAppearance.WaveShare.Body"
-            android:textColor="@color/ws_text_secondary"
-            android:visibility="gone" />
+            android:orientation="vertical"
+            android:padding="24dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/imgFilesEmpty"
+                android:layout_width="88dp"
+                android:layout_height="88dp"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                app:srcCompat="@drawable/ic_empty_folder" />
+
+            <TextView
+                android:id="@+id/txtFilesEmpty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:lineSpacingMultiplier="1.3"
+                android:text="@string/files_empty"
+                android:textAppearance="@style/TextAppearance.WaveShare.Body"
+                android:textColor="@color/ws_text_secondary" />
+        </LinearLayout>
 
         <ProgressBar
             android:id="@+id/progressFiles"

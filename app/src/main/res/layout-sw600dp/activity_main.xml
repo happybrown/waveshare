@@ -121,9 +121,15 @@
                                 android:id="@+id/txtStoragePercent"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:background="@drawable/bg_pill_percent"
+                                android:fontFeatureSettings="tnum"
+                                android:paddingStart="10dp"
+                                android:paddingTop="3dp"
+                                android:paddingEnd="10dp"
+                                android:paddingBottom="3dp"
                                 android:text="0%"
                                 android:textColor="@color/ws_accent"
-                                android:textSize="13sp"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -131,24 +137,34 @@
                             android:id="@+id/txtStorageSize"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="0 B / 0 B"
+                            android:layout_marginTop="10dp"
+                            android:fontFeatureSettings="tnum"
+                            android:text="0 B"
                             android:textColor="@color/ws_text_primary"
-                            android:textSize="24sp"
+                            android:textSize="30sp"
                             android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtStorageFree"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFeatureSettings="tnum"
+                            android:text="@string/main_storage_free_placeholder"
+                            android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
 
                         <com.google.android.material.progressindicator.LinearProgressIndicator
                             android:id="@+id/barStorageMain"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
+                            android:layout_marginTop="14dp"
                             android:contentDescription="@string/main_storage_cd"
                             android:max="100"
                             android:progress="0"
                             app:indicatorColor="@color/ws_accent"
                             app:trackColor="@color/ws_subtle"
-                            app:trackCornerRadius="8dp"
-                            app:trackThickness="8dp" />
+                            app:trackCornerRadius="5dp"
+                            app:trackThickness="10dp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
@@ -174,6 +190,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -211,6 +228,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountImage"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -222,6 +255,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -259,6 +293,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountVideo"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -269,6 +319,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -306,6 +357,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountAudio"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
@@ -324,6 +391,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -361,6 +429,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountDocument"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -372,6 +456,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -409,6 +494,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountDownload"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -419,6 +520,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
+                        android:foreground="@drawable/bg_ripple_tile"
                         app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/ws_stroke"
@@ -456,6 +558,22 @@
                                 android:textColor="@color/ws_text_primary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtCountRecent"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_count_pill"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingTop="2dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="2dp"
+                                android:text="@string/main_category_count_none"
+                                android:textColor="@color/ws_text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
@@ -493,7 +611,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:background="?attr/selectableItemBackgroundBorderless"
+                                android:background="@drawable/bg_ripple_tile"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_horizontal"
@@ -528,7 +646,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:background="?attr/selectableItemBackgroundBorderless"
+                                android:background="@drawable/bg_ripple_tile"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_horizontal"
@@ -563,7 +681,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:background="?attr/selectableItemBackgroundBorderless"
+                                android:background="@drawable/bg_ripple_tile"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_horizontal"
@@ -742,6 +860,7 @@
                                 android:orientation="horizontal">
 
                                 <View
+                                    android:id="@+id/viewScanDot"
                                     android:layout_width="8dp"
                                     android:layout_height="8dp"
                                     android:background="@drawable/bg_dot_on"
@@ -813,6 +932,16 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:orientation="vertical" />
+
+                    <ImageView
+                        android:id="@+id/imgPeersEmpty"
+                        android:layout_width="76dp"
+                        android:layout_height="76dp"
+                        android:layout_gravity="center_horizontal"
+                        android:layout_marginTop="14dp"
+                        android:contentDescription="@null"
+                        android:importantForAccessibility="no"
+                        app:srcCompat="@drawable/ic_empty_radar" />
 
                     <TextView
                         android:id="@+id/txtPeers"

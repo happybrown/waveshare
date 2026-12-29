@@ -6,6 +6,7 @@
     <color name="ws_subtle">#EDF2F8</color>
     <color name="ws_stroke">#E4EAF2</color>
     <color name="ws_divider">#E4EAF2</color>
+    <color name="ws_ripple">#1F0A7AFF</color>
 
     <color name="ws_accent">#0A7AFF</color>
     <color name="ws_accent_pressed">#0062CC</color>
