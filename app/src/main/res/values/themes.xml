@@ -25,15 +25,14 @@
         <item name="colorOnError">@color/ws_on_error</item>
         <item name="colorErrorContainer">@color/ws_error_container</item>
         <item name="colorOnErrorContainer">@color/ws_on_error_container</item>
-        <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="materialButtonStyle">@style/Widget.WaveShare.Button</item>
         <item name="materialCardViewStyle">@style/Widget.WaveShare.Card</item>
     </style>
 
-        <!-- Base theme split out so values-night can override windowLightStatusBar. -->
-        <style name="Theme.WaveShare" parent="Base.Theme.WaveShare" />
+    <!-- Base theme split out so values-v23 / values-night-v23 can override windowLightStatusBar. -->
+    <style name="Theme.WaveShare" parent="Base.Theme.WaveShare" />
     <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">
         <item name="android:minHeight">52dp</item>
         <item name="cornerRadius">16dp</item>
