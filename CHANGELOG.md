@@ -4,7 +4,12 @@ All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
 ## [Unreleased]
+### Changed
+- **Launcher icon**: adaptive icon (Wi-Fi mark on the primary color) replaces the `@android:drawable/ic_menu_share` placeholder; a legacy vector covers API 22~25.
+- **Dialog strings** (IP connect, peer picker, incoming pair request, settings, exit) moved into `strings.xml`.
+
 ### Fixed
+- **Unknown-size content URIs**: when `OpenableColumns.SIZE` is null, the stream is staged to cache to learn its real length instead of declaring size 0 (which made the receiver reject chunks as oversized).
 - **Dark-mode status-bar icons**: Split `Base.Theme.WaveShare` from `Theme.WaveShare` and override `android:windowLightStatusBar=false` in `values-night/themes.xml` so status-bar icons stay legible in night mode.
 - **Locale-safe number formatting**: Use `String.format(Locale.US, ...)` for transfer speed and file size in `MainActivity`.
 ## [0.4.0-m4] - 2026-12-29
