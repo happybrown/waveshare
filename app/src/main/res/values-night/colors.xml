@@ -1,27 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ws_primary">#6FD8B8</color>
-    <color name="ws_on_primary">#00382B</color>
-    <color name="ws_primary_container">#00513F</color>
-    <color name="ws_on_primary_container">#B9E9DA</color>
-    <color name="ws_secondary">#B9C2BC</color>
-    <color name="ws_on_secondary">#0A3529</color>
-    <color name="ws_secondary_container">#2A332E</color>
-    <color name="ws_on_secondary_container">#E7ECE9</color>
-    <color name="ws_tertiary">#6FD8B8</color>
-    <color name="ws_on_tertiary">#12333C</color>
-    <color name="ws_tertiary_container">#00513F</color>
-    <color name="ws_on_tertiary_container">#DDF0E9</color>
-    <color name="ws_background">#101413</color>
-    <color name="ws_on_background">#DEE7E1</color>
-    <color name="ws_surface">#171C1A</color>
-    <color name="ws_on_surface">#DEE7E1</color>
-    <color name="ws_surface_variant">#232B27</color>
-    <color name="ws_on_surface_variant">#B9C2BC</color>
-    <color name="ws_outline">#7A857E</color>
-    <color name="ws_outline_variant">#2A332E</color>
-    <color name="ws_error">#FFB4AB</color>
-    <color name="ws_on_error">#690005</color>
-    <color name="ws_error_container">#93000A</color>
-    <color name="ws_on_error_container">#FFDAD6</color>
+    <!-- WaveShare Ocean palette (dark) -->
+    <color name="ws_canvas">#0D1117</color>
+    <color name="ws_card">#161B22</color>
+    <color name="ws_subtle">#1F2733</color>
+    <color name="ws_stroke">#273140</color>
+    <color name="ws_divider">#273140</color>
+
+    <color name="ws_accent">#4DA3FF</color>
+    <color name="ws_accent_pressed">#78B7FF</color>
+    <color name="ws_accent_soft">#14263D</color>
+    <color name="ws_teal">#2DD4BF</color>
+    <color name="ws_teal_soft">#122D2D</color>
+
+    <color name="ws_text_primary">#F1F5F9</color>
+    <color name="ws_text_secondary">#94A3B8</color>
+    <color name="ws_text_muted">#64748B</color>
+
+    <color name="ws_danger">#F87171</color>
+    <color name="ws_danger_soft">#3B1515</color>
+
+    <!-- Category pastel circles -->
+    <color name="ws_cat_image_bg">#17263F</color>
+    <color name="ws_cat_image_fg">#7FB3FF</color>
+    <color name="ws_cat_video_bg">#251C3D</color>
+    <color name="ws_cat_video_fg">#B794F6</color>
+    <color name="ws_cat_audio_bg">#3A1D2A</color>
+    <color name="ws_cat_audio_fg">#FB7185</color>
+    <color name="ws_cat_doc_bg">#3A2A14</color>
+    <color name="ws_cat_doc_fg">#FBBF24</color>
+    <color name="ws_cat_download_bg">#12302F</color>
+    <color name="ws_cat_download_fg">#2DD4BF</color>
+    <color name="ws_cat_recent_bg">#1B2431</color>
+    <color name="ws_cat_recent_fg">#94A3B8</color>
+    <color name="ws_cat_favorite_bg">#33280F</color>
+    <color name="ws_cat_favorite_fg">#FBBF24</color>
+    <color name="ws_cat_trash_bg">#3B1515</color>
+    <color name="ws_cat_trash_fg">#F87171</color>
+
+    <!-- Material theme tokens -->
+    <color name="ws_primary">#4DA3FF</color>
+    <color name="ws_on_primary">#06233F</color>
+    <color name="ws_primary_container">#14263D</color>
+    <color name="ws_on_primary_container">#CBE2FF</color>
+    <color name="ws_secondary">#2DD4BF</color>
+    <color name="ws_on_secondary">#052E2B</color>
+    <color name="ws_secondary_container">#122D2D</color>
+    <color name="ws_on_secondary_container">#B4F1EA</color>
+    <color name="ws_tertiary">#2DD4BF</color>
+    <color name="ws_on_tertiary">#052E2B</color>
+    <color name="ws_tertiary_container">#122D2D</color>
+    <color name="ws_on_tertiary_container">#B4F1EA</color>
+    <color name="ws_background">#0D1117</color>
+    <color name="ws_on_background">#F1F5F9</color>
+    <color name="ws_surface">#161B22</color>
+    <color name="ws_on_surface">#F1F5F9</color>
+    <color name="ws_surface_variant">#1F2733</color>
+    <color name="ws_on_surface_variant">#94A3B8</color>
+    <color name="ws_outline">#64748B</color>
+    <color name="ws_outline_variant">#273140</color>
+    <color name="ws_error">#F87171</color>
+    <color name="ws_on_error">#450A0A</color>
+    <color name="ws_error_container">#3B1515</color>
+    <color name="ws_on_error_container">#FECACA</color>
 </resources>
