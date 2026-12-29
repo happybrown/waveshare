@@ -56,6 +56,7 @@ import com.waveshare.app.util.FileScanRules
 import com.waveshare.app.util.FileSort
 import com.waveshare.app.util.LocalFileItem
 import com.waveshare.app.util.LocalFiles
+import com.waveshare.app.util.ZipEncoding
 import com.waveshare.app.util.resolveConflictName
 import com.waveshare.app.util.sortFileEntries
 import java.io.File
@@ -780,21 +781,23 @@ class FilesActivity : AppCompatActivity() {
     private fun zipEntries(): List<Entry> {
         val source = zipSource ?: return emptyList()
         val out = mutableListOf<Entry>()
+        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
         val input = openEntryInput(source) ?: return emptyList()
-        ZipInputStream(input.buffered()).use { zip ->
+        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                val segments = FileNames.safeZipEntrySegments(entry.name)
+                val normalizedName = ZipEncoding.normalizeEntryName(entry.name)
+                val segments = FileNames.safeZipEntrySegments(normalizedName)
                 if (segments != null) {
                     out += Entry(
-                        uri = Uri.parse("zip://${source.uri.hashCode()}/${entry.name}"),
+                        uri = Uri.parse("zip://${source.uri.hashCode()}/$normalizedName"),
                         name = segments.last(),
                         isDirectory = entry.isDirectory,
                         size = if (entry.size >= 0L) entry.size else -1L,
                         modified = FileMetadataFormat.normalizeEpoch(entry.time),
                         mime = null,
-                        path = entry.name,
-                        zipEntry = entry.name
+                        path = normalizedName,
+                        zipEntry = normalizedName
                     )
                 }
                 zip.closeEntry()
@@ -2332,23 +2335,26 @@ class FilesActivity : AppCompatActivity() {
         var count = 0
         var entriesSeen = 0
         var totalBytes = 0L
+        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
+        val targetEntry = onlyEntry?.let { ZipEncoding.normalizeEntryName(it) }
         val input = openEntryInput(source) ?: return 0
-        ZipInputStream(input.buffered()).use { zip ->
+        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
             while (true) {
                 val zipEntry = zip.nextEntry ?: break
                 if (++entriesSeen > MAX_ZIP_ENTRIES) {
                     throw IllegalStateException(getString(R.string.files_zip_too_large))
                 }
-                if (onlyEntry != null && zipEntry.name != onlyEntry) {
+                val entryName = ZipEncoding.normalizeEntryName(zipEntry.name)
+                if (targetEntry != null && entryName != targetEntry) {
                     zip.closeEntry()
                     continue
                 }
-                val segments = FileNames.safeZipEntrySegments(zipEntry.name)
+                val segments = FileNames.safeZipEntrySegments(entryName)
                 if (segments == null) {
                     zip.closeEntry()
                     continue // zip-slip attempt: skip the entry entirely
                 }
-                val leafSegments = if (onlyEntry != null) listOf(segments.last()) else segments
+                val leafSegments = if (targetEntry != null) listOf(segments.last()) else segments
                 var dir = folder
                 var ok = true
                 for (segment in leafSegments.dropLast(1)) {
@@ -2392,24 +2398,27 @@ class FilesActivity : AppCompatActivity() {
         var count = 0
         var entriesSeen = 0
         var totalBytes = 0L
+        val charsetName = ZipEncoding.detectCharset({ openEntryInput(source) }, Build.VERSION.SDK_INT)
+        val targetEntry = onlyEntry?.let { ZipEncoding.normalizeEntryName(it) }
         val input = openEntryInput(source) ?: return 0
-        ZipInputStream(input.buffered()).use { zip ->
+        ZipEncoding.openZipStream(input, charsetName, Build.VERSION.SDK_INT).use { zip ->
             while (true) {
                 val zipEntry = zip.nextEntry ?: break
                 // ZIP-bomb guard: cap entry count and cumulative extracted bytes.
                 if (++entriesSeen > MAX_ZIP_ENTRIES) {
                     throw IllegalStateException(getString(R.string.files_zip_too_large))
                 }
-                if (onlyEntry != null && zipEntry.name != onlyEntry) {
+                val entryName = ZipEncoding.normalizeEntryName(zipEntry.name)
+                if (targetEntry != null && entryName != targetEntry) {
                     zip.closeEntry()
                     continue
                 }
-                val segments = FileNames.safeZipEntrySegments(zipEntry.name)
+                val segments = FileNames.safeZipEntrySegments(entryName)
                 if (segments == null) {
                     zip.closeEntry()
                     continue // zip-slip attempt: skip the entry entirely
                 }
-                val leafSegments = if (onlyEntry != null) listOf(segments.last()) else segments
+                val leafSegments = if (targetEntry != null) listOf(segments.last()) else segments
                 var dir = folder
                 var ok = true
                 for (segment in leafSegments.dropLast(1)) {
