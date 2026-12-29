@@ -39,7 +39,7 @@ import java.util.Locale
  *  - 프로필 · 주변 공유: the name other devices see, background receiving (the receiver service),
  *    the default save folder (SAF), and the "모든 파일 접근" permission with a live status pill;
  *  - 화면: Light / Dark / System theme, applied immediately through AppCompatDelegate's
- *    default night mode;
+ *    default night mode, and the 숨김 파일 표시 switch (default off);
  *  - 앱 정보 및 업데이트: installed version, update check (UpdateCheck + UpdateSheet),
  *    reopening the guide, and clearing the transfer history.
  */
@@ -98,6 +98,14 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnThemeLight.setOnClickListener { selectTheme(AppPreferences.THEME_LIGHT) }
         binding.btnThemeDark.setOnClickListener { selectTheme(AppPreferences.THEME_DARK) }
 
+        binding.switchShowHidden.setOnCheckedChangeListener { _, checked ->
+            onShowHiddenToggled(checked)
+        }
+        // The whole row toggles the switch, like the background-receive row.
+        binding.rowShowHidden.setOnClickListener {
+            binding.switchShowHidden.toggle()
+        }
+
         binding.btnCheckUpdate.setOnClickListener { checkForUpdate() }
         binding.rowHelp.setOnClickListener { HelpDialog.show(this, firstRun = false) }
         binding.rowClearHistory.setOnClickListener { confirmClearHistory() }
@@ -120,6 +128,7 @@ class SettingsActivity : AppCompatActivity() {
         renderSaveFolder()
         renderAllFilesStatus()
         renderTheme()
+        renderShowHidden()
         renderUpdateInfo()
     }
 
@@ -376,6 +385,20 @@ class SettingsActivity : AppCompatActivity() {
         btn.setTextColor(if (active) accent else secondary)
         btn.setTypeface(btn.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
         btn.isSelected = active
+    }
+
+    // ---- 숨김 파일 표시 ----
+
+    private fun renderShowHidden() {
+        suppressSwitchCallback = true
+        binding.switchShowHidden.isChecked = AppPreferences.isShowHiddenFiles(this)
+        suppressSwitchCallback = false
+    }
+
+    private fun onShowHiddenToggled(checked: Boolean) {
+        if (suppressSwitchCallback) return
+        // Files and MainActivity read the same key on resume, so lists refresh on return.
+        AppPreferences.setShowHiddenFiles(this, checked)
     }
 
     // ---- 앱 업데이트 ----

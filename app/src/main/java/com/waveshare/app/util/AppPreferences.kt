@@ -27,6 +27,16 @@ object AppPreferences {
     const val KEY_THEME_MODE = "theme_mode"
     const val KEY_SHARE_ENABLED = "share_enabled"
 
+    /** Whether hidden dot-files and dot-folders are listed. Single source of truth for files. */
+    const val KEY_SHOW_HIDDEN = "show_hidden_files"
+
+    /** Default for [KEY_SHOW_HIDDEN]: hidden files stay out of every listing until switched on. */
+    const val DEFAULT_SHOW_HIDDEN = false
+
+    /** FilesActivity used to keep the same toggle in its own preferences file under this key. */
+    private const val LEGACY_FILES_PREFS_NAME = "waveshare_files"
+    private const val LEGACY_KEY_SHOW_HIDDEN = "files_show_hidden"
+
     const val THEME_SYSTEM = "system"
     const val THEME_LIGHT = "light"
     const val THEME_DARK = "dark"
@@ -155,6 +165,34 @@ object AppPreferences {
 
     fun setSharingEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_SHARE_ENABLED, enabled).apply()
+    }
+
+    // ---- Hidden files ----
+
+    /** Whether files and folders whose name starts with "." are shown (default: off). */
+    fun isShowHiddenFiles(context: Context): Boolean {
+        val p = prefs(context)
+        if (p.contains(KEY_SHOW_HIDDEN)) {
+            return showHiddenFromStored(p.getBoolean(KEY_SHOW_HIDDEN, DEFAULT_SHOW_HIDDEN))
+        }
+        // Carry over the toggle an earlier install saved in FilesActivity's own preferences file,
+        // once, so the setting has a single home from now on.
+        val legacy = runCatching {
+            context.applicationContext.getSharedPreferences(LEGACY_FILES_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        val carried = legacy?.takeIf { it.contains(LEGACY_KEY_SHOW_HIDDEN) }
+            ?.getBoolean(LEGACY_KEY_SHOW_HIDDEN, DEFAULT_SHOW_HIDDEN)
+        if (carried != null) {
+            p.edit().putBoolean(KEY_SHOW_HIDDEN, carried).apply()
+        }
+        return showHiddenFromStored(carried)
+    }
+
+    /** Pure resolver for the stored toggle: unset (null) falls back to [DEFAULT_SHOW_HIDDEN]. */
+    fun showHiddenFromStored(stored: Boolean?): Boolean = stored ?: DEFAULT_SHOW_HIDDEN
+
+    fun setShowHiddenFiles(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_HIDDEN, show).apply()
     }
 
     private fun capCodePoints(text: String, max: Int): String {

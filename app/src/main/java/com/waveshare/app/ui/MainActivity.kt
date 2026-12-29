@@ -339,39 +339,53 @@ class MainActivity : AppCompatActivity() {
 
     private fun queryCategoryCounts(): Map<String, Int?> {
         val out = mutableMapOf<String, Int?>()
+        // Hidden dot-files stay out of every count unless 숨김 파일 표시 is on in Settings.
+        val showHidden = AppPreferences.isShowHiddenFiles(this)
+        val visibleOnly = hiddenFilter(showHidden)
         // MANAGE_EXTERNAL_STORAGE also unlocks the MediaStore media collections.
         val allAccess = AllFilesAccess.hasAllFilesAccess(this) && Build.VERSION.SDK_INT >= 30
         out["image"] = if (allAccess || hasReadPermission("image")) {
-            runCatching { countMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+            runCatching { countMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, visibleOnly, null) }.getOrNull()
         } else null
         out["video"] = if (allAccess || hasReadPermission("video")) {
-            runCatching { countMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+            runCatching { countMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, visibleOnly, null) }.getOrNull()
         } else null
         out["audio"] = if (allAccess || hasReadPermission("audio")) {
-            runCatching { countMedia(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null) }.getOrNull()
+            runCatching { countMedia(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, visibleOnly, null) }.getOrNull()
         } else null
 
         if (allAccess) {
             // Real Download & Document counts from the filesystem (fast, capped scan)
             // instead of a dash — includes PDF/HWP/DOCX/ZIP that MediaStore hides.
-            out["download"] = runCatching { LocalFiles.countDownloadFiles() }.getOrNull()
-            out["document"] = runCatching { LocalFiles.countDocumentFiles() }.getOrNull()
-            out["recent"] = runCatching { countRecentWithAccess() }.getOrNull()
+            out["download"] = runCatching { LocalFiles.countDownloadFiles(showHidden = showHidden) }.getOrNull()
+            out["document"] = runCatching { LocalFiles.countDocumentFiles(showHidden = showHidden) }.getOrNull()
+            out["recent"] = runCatching { countRecentWithAccess(showHidden) }.getOrNull()
         } else {
             val filesAllowed = hasReadPermission("document")
-            out["document"] = if (!filesAllowed) null else runCatching { countDocuments() }.getOrNull()
-            out["download"] = if (!filesAllowed) null else runCatching { countDownloads() }.getOrNull()
-            out["recent"] = if (!filesAllowed) null else runCatching { countRecent() }.getOrNull()
+            out["document"] = if (!filesAllowed) null else runCatching { countDocuments(showHidden) }.getOrNull()
+            out["download"] = if (!filesAllowed) null else runCatching { countDownloads(showHidden) }.getOrNull()
+            out["recent"] = if (!filesAllowed) null else runCatching { countRecent(showHidden) }.getOrNull()
         }
 
         // "Other" slice for the segmented bar = all files minus the four known categories.
         val mediaKnown = out["image"] != null && out["video"] != null && out["audio"] != null
         val known = listOf("image", "video", "audio", "document").sumOf { out[it] ?: 0 }
         val total = if (mediaKnown) {
-            runCatching { countMedia(MediaStore.Files.getContentUri("external"), null, null) }.getOrNull()
+            runCatching { countMedia(MediaStore.Files.getContentUri("external"), visibleOnly, null) }.getOrNull()
         } else null
         out["other"] = if (total != null) (total - known).coerceAtLeast(0) else null
         return out
+    }
+
+    /** SQL selection that leaves dot-files out unless [showHidden]; null means no filter needed. */
+    private fun hiddenFilter(showHidden: Boolean): String? =
+        if (showHidden) null else "${MediaStore.MediaColumns.DISPLAY_NAME} NOT LIKE '.%'"
+
+    /** Joins two optional SQL selections with AND. */
+    private fun andSelection(a: String?, b: String?): String? = when {
+        a == null -> b
+        b == null -> a
+        else -> "($a) AND ($b)"
     }
 
     private fun countMedia(uri: Uri, selection: String?, args: Array<String>?): Int {
@@ -380,12 +394,12 @@ class MainActivity : AppCompatActivity() {
         return 0
     }
 
-    private fun countDocuments(): Int? {
+    private fun countDocuments(showHidden: Boolean): Int? {
         val collection = MediaStore.Files.getContentUri("external")
         if (Build.VERSION.SDK_INT >= 30) {
             val n = countMedia(
                 collection,
-                "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?",
+                andSelection("${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?", hiddenFilter(showHidden)),
                 arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT.toString())
             )
             // Android 13+ scoped storage may hide other apps' documents; show a quiet dash
@@ -403,6 +417,7 @@ class MainActivity : AppCompatActivity() {
             while (cursor.moveToNext()) {
                 if (nameCol < 0) continue
                 val name = cursor.getString(nameCol) ?: continue
+                if (!showHidden && FileNames.isHiddenName(name)) continue
                 val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
                 if (FileNames.categoryOf(name, mime) == "document") count++
             }
@@ -410,36 +425,36 @@ class MainActivity : AppCompatActivity() {
         return count
     }
 
-    private fun countDownloads(): Int? {
+    private fun countDownloads(showHidden: Boolean): Int? {
         if (Build.VERSION.SDK_INT >= 29) {
-            val n = countMedia(MediaStore.Downloads.EXTERNAL_CONTENT_URI, null, null)
+            val n = countMedia(MediaStore.Downloads.EXTERNAL_CONTENT_URI, hiddenFilter(showHidden), null)
             return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
         }
         return countMedia(
             MediaStore.Files.getContentUri("external"),
-            "${MediaStore.MediaColumns.DATA} LIKE ?",
+            andSelection("${MediaStore.MediaColumns.DATA} LIKE ?", hiddenFilter(showHidden)),
             arrayOf("%/Download/%")
         )
     }
 
-    private fun countRecent(): Int? {
+    private fun countRecent(showHidden: Boolean): Int? {
         val cutoffSec = (System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000) / 1000L
         val n = countMedia(
             MediaStore.Files.getContentUri("external"),
-            "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+            andSelection("${MediaStore.MediaColumns.DATE_MODIFIED} >= ?", hiddenFilter(showHidden)),
             arrayOf(cutoffSec.toString())
         )
         return if (Build.VERSION.SDK_INT >= 33 && n == 0) null else n
     }
 
-    private fun countRecentWithAccess(): Int {
+    private fun countRecentWithAccess(showHidden: Boolean): Int {
         val cutoffMs = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
         val media = countMedia(
             MediaStore.Files.getContentUri("external"),
-            "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+            andSelection("${MediaStore.MediaColumns.DATE_MODIFIED} >= ?", hiddenFilter(showHidden)),
             arrayOf((cutoffMs / 1000L).toString())
         )
-        val local = LocalFiles.countRecentFiles(cutoffMs)
+        val local = LocalFiles.countRecentFiles(cutoffMs, showHidden)
         return maxOf(media, local)
     }
 
@@ -525,6 +540,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadRecentFiles(): List<RecentFile> {
         val candidates = ArrayList<RecentFile>()
+        val showHidden = AppPreferences.isShowHiddenFiles(this)
         runCatching {
             val collection = MediaStore.Files.getContentUri("external")
             val projection = arrayOf(
@@ -545,7 +561,7 @@ class MainActivity : AppCompatActivity() {
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 while (cursor.moveToNext() && candidates.size < 30) {
                     val name = cursor.getString(nameCol) ?: continue
-                    if (FileNames.isHiddenName(name)) continue
+                    if (!showHidden && FileNames.isHiddenName(name)) continue
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
                     // MediaStore.DATE_MODIFIED is in seconds; normalize to millis (already-ms values pass through).
                     val rawDate = if (dateCol >= 0 && !cursor.isNull(dateCol)) cursor.getLong(dateCol) else 0L
@@ -565,7 +581,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (AllFilesAccess.hasAllFilesAccess(this)) {
             val local = runCatching {
-                LocalFiles.scanRecent(false, 0L, 400, 2)
+                LocalFiles.scanRecent(showHidden, 0L, 400, 2)
             }.getOrNull().orEmpty()
             local.forEach { item ->
                 val file = File(item.path)

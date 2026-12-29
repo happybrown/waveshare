@@ -48,6 +48,7 @@ import com.waveshare.app.databinding.ItemFileBinding
 import com.waveshare.app.databinding.ItemFileGridBinding
 import com.waveshare.app.databinding.ItemFileHeaderBinding
 import com.waveshare.app.util.AllFilesAccess
+import com.waveshare.app.util.AppPreferences
 import com.waveshare.app.util.ArchiveFormats
 import com.waveshare.app.util.ArchiveItemInfo
 import com.waveshare.app.util.ArchiveKind
@@ -228,7 +229,7 @@ class FilesActivity : AppCompatActivity() {
         sort = runCatching { FileSort.valueOf(p.getString(KEY_SORT, FileSort.NAME.name)!!) }
             .getOrDefault(FileSort.NAME)
         sortAscending = p.getBoolean(KEY_SORT_ASC, true)
-        showHidden = p.getBoolean(KEY_HIDDEN, false)
+        showHidden = AppPreferences.isShowHiddenFiles(this)
         showExtension = p.getBoolean(KEY_EXT, true)
         groupByDate = p.getBoolean(KEY_GROUP, false)
         gridView = p.getBoolean(KEY_GRID, false)
@@ -342,9 +343,13 @@ class FilesActivity : AppCompatActivity() {
         outState.putString(STATE_CATEGORY, category)
     }
 
-    /** Refreshes automatically when the user comes back from the all-files-access setting. */
+    /**
+     * Refreshes automatically when the user comes back from the all-files-access setting,
+     * or from Settings where the 숨김 파일 표시 switch may have changed.
+     */
     override fun onResume() {
         super.onResume()
+        var dirty = false
         val access = AllFilesAccess.hasAllFilesAccess(this)
         if (access != lastResumeAccess) {
             lastResumeAccess = access
@@ -352,8 +357,14 @@ class FilesActivity : AppCompatActivity() {
             if (access && mode == Mode.CATEGORY && category == "download" && fsStack.isEmpty()) {
                 fsStack.addLast(LocalFiles.downloadDirectory())
             }
-            refresh()
+            dirty = true
         }
+        val hidden = AppPreferences.isShowHiddenFiles(this)
+        if (hidden != showHidden) {
+            showHidden = hidden
+            dirty = true
+        }
+        if (dirty) refresh()
     }
 
     @Deprecated("Deprecated in Java")
@@ -564,7 +575,7 @@ class FilesActivity : AppCompatActivity() {
                 val children = dir.listFiles()
                 for (child in children) {
                     if (!child.isDirectory) continue
-                    val count = runCatching { child.listFiles().size }.getOrNull()
+                    val count = visibleChildCount(child.listFiles())
                     if (count != null) childCountCache[child.uri.toString()] = count
                 }
                 children.map { entryOf(it) }
@@ -589,6 +600,14 @@ class FilesActivity : AppCompatActivity() {
         return sortEntries(filtered)
     }
 
+    /** Number of children a folder row shows: hidden entries stay out unless [showHidden]. */
+    private fun visibleChildCount(children: Array<File>?): Int? =
+        children?.count { showHidden || !FileNames.isHiddenName(it.name) }
+
+    /** Same count for SAF folders, whose children are [DocumentFile]s. */
+    private fun visibleChildCount(children: Array<DocumentFile>?): Int? =
+        children?.count { showHidden || !FileNames.isHiddenName(it.name.orEmpty()) }
+
     /** Fills the child-count cache for raw-filesystem folders (direct listing on the IO thread). */
     private fun primeChildCounts(list: List<Entry>) {
         for (entry in list) {
@@ -596,7 +615,7 @@ class FilesActivity : AppCompatActivity() {
             val key = entry.uri.toString()
             if (childCountCache.containsKey(key)) continue
             val local = fileOf(entry) ?: continue
-            val count = runCatching { local.listFiles()?.size }.getOrNull()
+            val count = visibleChildCount(runCatching { local.listFiles() }.getOrNull())
             if (count != null) childCountCache[key] = count
         }
     }
@@ -795,6 +814,7 @@ class FilesActivity : AppCompatActivity() {
             }
             while (cursor.moveToNext() && out.size < 1000) {
                 val name = cursor.getString(nameCol) ?: continue
+                if (!showHidden && FileNames.isHiddenName(name)) continue
                 val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                 // MediaStore.Files includes directory rows (e.g. Download, Telegram, BOOT, EFI with 3.4 KB inode size).
@@ -833,9 +853,10 @@ class FilesActivity : AppCompatActivity() {
             if (depth > 12 || out.size >= 1000) return
             for (child in doc.listFiles()) {
                 val name = child.name ?: continue
+                if (!showHidden && FileNames.isHiddenName(name)) continue
                 val childPath = if (path.isEmpty()) name else "$path/$name"
                 if (child.isDirectory) {
-                    val count = runCatching { child.listFiles().size }.getOrNull()
+                    val count = visibleChildCount(runCatching { child.listFiles() }.getOrNull())
                     if (count != null) childCountCache[child.uri.toString()] = count
                 }
                 if (name.contains(query, ignoreCase = true)) {
@@ -1412,7 +1433,7 @@ class FilesActivity : AppCompatActivity() {
         childCountCache[key]?.let { return it }
         val local = fileOf(entry)
         if (local != null) {
-            val count = runCatching { local.listFiles()?.size }.getOrNull()
+            val count = visibleChildCount(runCatching { local.listFiles() }.getOrNull())
             if (count != null) childCountCache[key] = count
             return count
         }
@@ -1429,7 +1450,7 @@ class FilesActivity : AppCompatActivity() {
                     } else {
                         currentDir()?.listFiles()?.firstOrNull { it.uri == entry.uri }
                     }
-                    treeDoc?.listFiles()?.size
+                    visibleChildCount(treeDoc?.listFiles())
                 }.getOrNull()
             }
             childCountPending.remove(key)
@@ -1684,8 +1705,9 @@ class FilesActivity : AppCompatActivity() {
                 showExtension = checked[1]
                 groupByDate = checked[2]
                 sortAscending = checked[3]
+                // Same preference the Settings screen toggles, so both stay in step.
+                AppPreferences.setShowHiddenFiles(this, showHidden)
                 prefs().edit()
-                    .putBoolean(KEY_HIDDEN, showHidden)
                     .putBoolean(KEY_EXT, showExtension)
                     .putBoolean(KEY_GROUP, groupByDate)
                     .putBoolean(KEY_SORT_ASC, sortAscending)
@@ -3406,7 +3428,6 @@ class FilesActivity : AppCompatActivity() {
         private const val KEY_ROOT = "files_root_uri"
         private const val KEY_SORT = "files_sort"
         private const val KEY_SORT_ASC = "files_sort_asc"
-        private const val KEY_HIDDEN = "files_show_hidden"
         private const val KEY_EXT = "files_show_extension"
         private const val KEY_GROUP = "files_group_date"
         private const val KEY_GRID = "files_grid_view"
