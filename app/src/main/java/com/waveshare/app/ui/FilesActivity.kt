@@ -215,7 +215,13 @@ class FilesActivity : AppCompatActivity() {
         category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
         binding.editFilesSearch.setText(query)
 
-        binding.btnFilesBack.setOnClickListener { goBack() }
+        binding.btnFilesBack.setOnClickListener {
+            if (selected.isNotEmpty()) {
+                clearSelection()
+            } else if (!goBack()) {
+                finish()
+            }
+        }
         binding.btnFilesSort.setOnClickListener { cycleSort() }
         binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
         binding.btnViewToggle.setOnClickListener {
@@ -333,6 +339,8 @@ class FilesActivity : AppCompatActivity() {
 
     /** Returns true when handled internally. */
     private fun goBack(): Boolean {
+        val enteredFromHome = intent?.getStringExtra(EXTRA_CATEGORY) != null ||
+            intent?.getStringExtra(EXTRA_MODE) != null
         return when {
             mode == Mode.BROWSE && stack.size > 1 -> {
                 stack.removeLast(); selected.clear(); refresh(); true
@@ -341,6 +349,17 @@ class FilesActivity : AppCompatActivity() {
                 !(category == "download" && fsStack.size == 1) -> {
                 fsStack.removeLast(); selected.clear(); refresh(); true
             }
+            mode == Mode.ZIP -> {
+                val prevCat = intent?.getStringExtra(EXTRA_CATEGORY)
+                if (prevCat != null) {
+                    mode = Mode.CATEGORY
+                    category = prevCat
+                } else {
+                    mode = Mode.HOME
+                }
+                selected.clear(); refresh(); true
+            }
+            enteredFromHome -> false
             mode != Mode.HOME -> {
                 mode = Mode.HOME; selected.clear(); fsStack.clear(); refresh(); true
             }
