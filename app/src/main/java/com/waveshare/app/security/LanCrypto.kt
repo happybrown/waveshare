@@ -33,10 +33,6 @@ class LanSessionCipher(
     private val recvKey: ByteArray,
     private val roleSalt: Byte
 ) : AutoCloseable {
-    private val sendSeq = AtomicLong(1L)
-    private val lastRecvSeq = AtomicLong(0L)
-    private val sendSecret = SecretKeySpec(sendKey, "AES")
-    private val recvSecret = SecretKeySpec(recvKey, "AES")
     init {
         require(roleSalt == LanCrypto.ROLE_SENDER || roleSalt == LanCrypto.ROLE_RECEIVER) {
             "Invalid roleSalt: $roleSalt"
@@ -45,6 +41,10 @@ class LanSessionCipher(
         require(!sendKey.contentEquals(recvKey)) { "Directional keys must differ" }
     }
 
+    private val sendSeq = AtomicLong(1L)
+    private val lastRecvSeq = AtomicLong(0L)
+    private val sendSecret = SecretKeySpec(sendKey, "AES")
+    private val recvSecret = SecretKeySpec(recvKey, "AES")
     private val peerRoleSalt: Byte = if (roleSalt == LanCrypto.ROLE_SENDER) LanCrypto.ROLE_RECEIVER else LanCrypto.ROLE_SENDER
 
     fun encrypt(plaintext: ByteArray, frameType: Byte): EncryptedFrame {
