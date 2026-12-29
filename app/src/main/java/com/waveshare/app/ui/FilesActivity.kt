@@ -297,7 +297,7 @@ class FilesActivity : AppCompatActivity() {
 
     private fun currentDir(): DocumentFile? = stack.lastOrNull()?.let { docFrom(it) }
 
-    private fun docFrom(uri: Uri): DocumentFile =
+    private fun docFrom(uri: Uri): DocumentFile? =
         if (uri == rootUri) DocumentFile.fromTreeUri(this, uri)
         else DocumentFile.fromSingleUri(this, uri)
 
@@ -366,7 +366,7 @@ class FilesActivity : AppCompatActivity() {
     private fun titleForMode(): String = when (mode) {
         Mode.HOME -> getString(R.string.files_title)
         Mode.BROWSE, Mode.SEARCH ->
-            stack.mapNotNull { docFrom(it).name }.joinToString(" / ")
+            stack.mapNotNull { docFrom(it)?.name }.joinToString(" / ")
                 .ifEmpty { getString(R.string.files_title) }
         Mode.CATEGORY -> getString(
             when (category) {
@@ -1072,7 +1072,7 @@ class FilesActivity : AppCompatActivity() {
         runWork {
             var ok = 0
             for (entry in sources) {
-                val src = docFrom(entry.uri)
+                val src = docFrom(entry.uri) ?: continue
                 if (copyInto(src, dest, policy)) {
                     ok++
                     if (cut) deleteRecursive(src)
@@ -1134,7 +1134,7 @@ class FilesActivity : AppCompatActivity() {
 
     private fun renameEntry(entry: Entry, newName: String): Boolean = runCatching {
         val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
-        renamed != null || docFrom(entry.uri).renameTo(newName)
+        renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
     }.getOrDefault(false)
 
     private fun promptNewFolder() {
@@ -1180,7 +1180,7 @@ class FilesActivity : AppCompatActivity() {
                         val done = if (mode == Mode.TRASH && entry.trashId != null) {
                             deleteTrashItem(entry.trashId)
                         } else {
-                            deleteRecursive(docFrom(entry.uri))
+                            docFrom(entry.uri)?.let { deleteRecursive(it) } == true
                         }
                         if (done) ok++
                     }
@@ -1226,7 +1226,7 @@ class FilesActivity : AppCompatActivity() {
                     }
                 }
             }
-            walk(docFrom(entry.uri))
+            docFrom(entry.uri)?.let { walk(it) }
             withContext(Dispatchers.Main) {
                 MaterialAlertDialogBuilder(this@FilesActivity)
                     .setTitle(R.string.files_action_folder_size)
@@ -1271,7 +1271,7 @@ class FilesActivity : AppCompatActivity() {
             val zipFile = dest.createFile("application/zip", zipName) ?: return@runWork 0
             val out = contentResolver.openOutputStream(zipFile.uri) ?: return@runWork 0
             ZipOutputStream(out.buffered()).use { zip ->
-                for (entry in docs) addToZip(zip, docFrom(entry.uri), entry.name)
+                for (entry in docs) docFrom(entry.uri)?.let { addToZip(zip, it, entry.name) }
             }
             1
         }
@@ -1458,9 +1458,9 @@ class FilesActivity : AppCompatActivity() {
                 val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
                 val target = File(trashDir(), id)
                 val copied = runCatching {
-                    copyDocToFile(docFrom(entry.uri), target)
+                    docFrom(entry.uri)?.let { copyDocToFile(it, target) } == true
                 }.getOrDefault(false)
-                if (copied && deleteRecursive(docFrom(entry.uri))) {
+                if (copied && docFrom(entry.uri)?.let { deleteRecursive(it) } == true) {
                     array.put(
                         JSONObject()
                             .put("id", id)
