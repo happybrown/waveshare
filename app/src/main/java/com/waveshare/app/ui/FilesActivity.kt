@@ -688,7 +688,9 @@ class FilesActivity : AppCompatActivity() {
     // ---- Raw filesystem entries (all-files access) ----
 
     private fun fileOf(entry: Entry): File? =
-        entry.file ?: entry.uri.takeIf { it.scheme == "file" }?.path?.let { File(it) }
+        entry.file
+            ?: entry.uri.takeIf { it.scheme == "file" }?.path?.let { File(it) }
+            ?: entry.path.takeIf { it.startsWith("/") && !it.startsWith("/tree/") }?.let { File(it) }
 
     /** A content:// URI other apps can read even for raw filesystem rows (API 24+ safe). */
     private fun shareUri(entry: Entry): Uri {
@@ -2083,10 +2085,67 @@ class FilesActivity : AppCompatActivity() {
         }
     }.getOrDefault(false)
 
-    private fun deleteEntry(entry: Entry): Boolean {
+    private fun deleteEntryWithReason(entry: Entry): String? {
         val local = fileOf(entry)
-        if (local != null) return runCatching { local.deleteRecursively() }.getOrDefault(false)
-        return docFrom(entry.uri)?.let { deleteRecursive(it) } == true
+        if (local != null) {
+            val target = resolveActualLocalFile(local)
+            if (target == null) {
+                // Ghost MediaStore row whose underlying file no longer exists.
+                if (entry.uri.scheme == "content") {
+                    val removed = runCatching { contentResolver.delete(entry.uri, null, null) }.getOrDefault(0)
+                    if (removed > 0) return null
+                }
+                return "파일을 찾을 수 없어요 (이미 삭제되었거나 파일명이 손상됐어요: ${entry.name})"
+            }
+            val deleted = runCatching { target.deleteRecursively() }.getOrElse { ex ->
+                return friendlyError(ex, "삭제")
+            }
+            if (deleted) {
+                if (entry.uri.scheme == "content") {
+                    runCatching { contentResolver.delete(entry.uri, null, null) }
+                }
+                return null
+            }
+            return if (!target.canWrite() && target.parentFile?.canWrite() == false) {
+                "쓰기 권한이 없어요. 설정에서 '모든 파일 접근' 권한을 확인해 주세요."
+            } else {
+                "파일 시스템에서 삭제가 거부됐어요 (다른 앱이 사용 중이거나 파일명이 손상되었을 수 있어요)."
+            }
+        }
+        val doc = docFrom(entry.uri)
+        if (doc != null) {
+            return if (deleteRecursive(doc)) null else "저장소 문서 삭제에 실패했어요. 폴더 권한을 다시 확인해 주세요."
+        }
+        if (entry.uri.scheme == "content") {
+            return runCatching {
+                val rows = contentResolver.delete(entry.uri, null, null)
+                if (rows > 0) null else "삭제할 수 없는 항목이에요 (파일이 이미 없거나 권한이 없어요)."
+            }.getOrElse { friendlyError(it, "삭제") }
+        }
+        return "지원하지 않는 파일 경로예요 (${entry.uri.scheme ?: "unknown"})."
+    }
+
+    private fun deleteEntry(entry: Entry): Boolean = deleteEntryWithReason(entry) == null
+
+    /**
+     * Resolves a local file safely. Handles broken/non-UTF-8 filenames by matching the exact
+     * OS directory entry returned by [File.listFiles] (no fuzzy guessing).
+     */
+    private fun resolveActualLocalFile(local: File): File? {
+        if (local.exists()) return local
+        val parent = local.parentFile ?: return null
+        val children = runCatching { parent.listFiles() }.getOrNull() ?: return null
+        return children.firstOrNull { it.name == local.name || it.absolutePath == local.absolutePath }
+    }
+
+    private fun friendlyError(error: Throwable, action: String): String {
+        val raw = error.message?.takeIf { it.isNotBlank() }
+        return when (error) {
+            is SecurityException -> "$action 권한이 없어요. 설정에서 '모든 파일 접근' 권한을 허용해 주세요."
+            is java.io.FileNotFoundException -> "파일을 찾을 수 없어요 (이미 삭제되었거나 파일명이 손상됐어요)."
+            is java.io.IOException -> "$action 중 입출력 오류가 났어요" + (raw?.let { ": $it" } ?: ".")
+            else -> "$action 실패" + (raw?.let { ": $it" } ?: ".")
+        }
     }
 
     private fun copyLocalToFile(source: File, target: File): Boolean {
@@ -2997,35 +3056,147 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun moveToTrash(docs: List<Entry>) {
-        runWork {
-            var ok = 0
-            val array = jsonList(KEY_TRASH)
-            for (entry in docs) {
-                val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
-                val target = File(trashDir(), id)
-                val copied = runCatching {
-                    val local = fileOf(entry)
-                    if (local != null) copyLocalToFile(local, target)
-                    else docFrom(entry.uri)?.let { copyDocToFile(it, target) } == true
-                }.getOrDefault(false)
-                if (copied && deleteEntry(entry)) {
-                    array.put(
-                        JSONObject()
-                            .put("id", id)
-                            .put("name", entry.name)
-                            .put("dir", entry.isDirectory)
-                            .put("size", entry.size)
-                            .put("mime", entry.mime ?: JSONObject.NULL)
-                            .put("origPath", entry.path.ifEmpty { entry.uri.toString() })
-                            .put("deletedAt", System.currentTimeMillis())
-                    )
-                    ok++
-                } else {
-                    target.deleteRecursively()
+        val failedReasons = mutableListOf<String>()
+        val failedEntries = mutableListOf<Entry>()
+        val progress = ProgressBar(this).apply {
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_working)
+            .setView(progress)
+            .setCancelable(false)
+            .show()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                var count = 0
+                val array = jsonList(KEY_TRASH)
+                for (entry in docs) {
+                    val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
+                    val target = File(trashDir(), id)
+                    var copyError: String? = null
+                    val copied = runCatching {
+                        val local = fileOf(entry)?.let { resolveActualLocalFile(it) }
+                        when {
+                            local != null -> {
+                                if (!copyLocalToFile(local, target)) {
+                                    copyError = "휴지통으로 복사하지 못했어요 (읽기 권한 또는 파일명 손상)"
+                                }
+                                copyError == null
+                            }
+                            docFrom(entry.uri) != null -> {
+                                if (!copyDocToFile(docFrom(entry.uri)!!, target)) {
+                                    copyError = "휴지통으로 복사하지 못했어요 (문서 접근 실패)"
+                                }
+                                copyError == null
+                            }
+                            else -> {
+                                copyError = if (entry.name.contains('\uFFFD')) {
+                                    "파일명에 깨진 문자()가 있어 휴지통으로 옮기지 못했어요."
+                                } else {
+                                    "원본 파일 경로에 접근할 수 없어요 (권한 또는 손상된 경로)."
+                                }
+                                false
+                            }
+                        }
+                    }.getOrElse { ex ->
+                        copyError = friendlyError(ex, "휴지통 이동")
+                        false
+                    }
+                    if (!copied) {
+                        target.deleteRecursively()
+                        failedEntries += entry
+                        failedReasons += "${entry.name}: ${copyError ?: "원인 미상"}"
+                        continue
+                    }
+                    val deleteErr = deleteEntryWithReason(entry)
+                    if (deleteErr == null) {
+                        array.put(
+                            JSONObject()
+                                .put("id", id)
+                                .put("name", entry.name)
+                                .put("dir", entry.isDirectory)
+                                .put("size", entry.size)
+                                .put("mime", entry.mime ?: JSONObject.NULL)
+                                .put("origPath", entry.path.ifEmpty { entry.uri.toString() })
+                                .put("deletedAt", System.currentTimeMillis())
+                        )
+                        count++
+                    } else {
+                        target.deleteRecursively()
+                        failedEntries += entry
+                        failedReasons += "${entry.name}: $deleteErr"
+                    }
                 }
+                saveJsonList(KEY_TRASH, array)
+                count
             }
-            saveJsonList(KEY_TRASH, array)
-            ok
+            dialog.dismiss()
+            if (failedReasons.isEmpty() && ok > 0) {
+                toast(getString(R.string.files_done))
+            } else {
+                val summary = buildString {
+                    if (ok > 0) append("${ok}개 완료, ${failedReasons.size}개 실패\n\n")
+                    append(failedReasons.take(5).joinToString("\n• ", prefix = "• "))
+                    if (failedReasons.size > 5) append("\n외 ${failedReasons.size - 5}개")
+                    if (failedEntries.any { it.name.contains('\uFFFD') }) {
+                        append("\n\n파일명이 깨진 파일은 휴지통을 거치지 않고 '바로 영구 삭제'로 지울 수 있어요.")
+                    }
+                }
+                MaterialAlertDialogBuilder(this@FilesActivity)
+                    .setTitle("삭제하지 못했어요")
+                    .setMessage(summary)
+                    .setNegativeButton("닫기", null)
+                    .apply {
+                        if (failedEntries.isNotEmpty()) {
+                            setPositiveButton("바로 영구 삭제") { _, _ ->
+                                deletePermanently(failedEntries)
+                            }
+                        }
+                    }
+                    .show()
+            }
+            refresh()
+        }
+        selected.clear()
+    }
+
+    private fun deletePermanently(docs: List<Entry>) {
+        val failedReasons = mutableListOf<String>()
+        val progress = ProgressBar(this).apply {
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.files_working)
+            .setView(progress)
+            .setCancelable(false)
+            .show()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                var count = 0
+                for (entry in docs) {
+                    val err = deleteEntryWithReason(entry)
+                    if (err == null) count++ else failedReasons += "${entry.name}: $err"
+                }
+                count
+            }
+            dialog.dismiss()
+            if (failedReasons.isEmpty() && ok > 0) {
+                toast("${ok}개 영구 삭제했어요")
+            } else {
+                val summary = buildString {
+                    if (ok > 0) append("${ok}개 삭제, ${failedReasons.size}개 실패\n\n")
+                    append(failedReasons.take(5).joinToString("\n• ", prefix = "• "))
+                    if (failedReasons.size > 5) append("\n외 ${failedReasons.size - 5}개")
+                }
+                MaterialAlertDialogBuilder(this@FilesActivity)
+                    .setTitle("영구 삭제하지 못했어요")
+                    .setMessage(summary)
+                    .setPositiveButton("확인", null)
+                    .show()
+            }
+            refresh()
         }
         selected.clear()
     }
@@ -3186,10 +3357,22 @@ class FilesActivity : AppCompatActivity() {
             val result = withContext(Dispatchers.IO) { runCatching { work() } }
             dialog.dismiss()
             result.onSuccess { count ->
-                if (count > 0) toast(getString(R.string.files_done))
-                else toast(getString(R.string.files_failed, ""))
-            }.onFailure {
-                toast(getString(R.string.files_failed, it.message ?: ""))
+                if (count > 0) {
+                    toast(getString(R.string.files_done))
+                } else {
+                    MaterialAlertDialogBuilder(this@FilesActivity)
+                        .setTitle("작업을 완료하지 못했어요")
+                        .setMessage("처리할 수 있는 항목이 없거나 권한·경로 문제로 실패했어요.\n설정에서 '모든 파일 접근' 권한을 확인해 주세요.")
+                        .setPositiveButton("확인", null)
+                        .show()
+                }
+            }.onFailure { err ->
+                val detail = friendlyError(err, "작업")
+                MaterialAlertDialogBuilder(this@FilesActivity)
+                    .setTitle("작업에 실패했어요")
+                    .setMessage(detail)
+                    .setPositiveButton("확인", null)
+                    .show()
             }
             refresh()
         }
