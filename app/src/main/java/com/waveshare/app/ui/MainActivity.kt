@@ -170,6 +170,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.history_cleared, Toast.LENGTH_SHORT).show()
         }
         binding.btnHelp.setOnClickListener { showHelpDialog(firstRun = false) }
+        binding.btnFiles.setOnClickListener { startActivity(Intent(this, FilesActivity::class.java)) }
         binding.txtMyIp.setOnClickListener { copyMyIp() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnExit.setOnClickListener { showExitConfirmDialog() }
