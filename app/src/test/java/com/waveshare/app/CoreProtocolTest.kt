@@ -1,0 +1,73 @@
+package com.waveshare.app
+
+import com.waveshare.app.protocol.FrameCodec
+import com.waveshare.app.security.LanCrypto
+import com.waveshare.app.security.LanSessionCipher
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+
+class CoreProtocolTest {
+
+    @Test
+    fun ecdhAesGcmRoundTripAndMatchingSas() {
+        val alice = LanCrypto.generateEcKeyPair()
+        val bob = LanCrypto.generateEcKeyPair()
+
+        val sasAlice = LanCrypto.deriveSasCode(alice.public.encoded, bob.public.encoded)
+        val sasBob = LanCrypto.deriveSasCode(bob.public.encoded, alice.public.encoded)
+        assertEquals(6, sasAlice.length)
+        assertEquals(sasAlice, sasBob)
+
+        val secretA = LanCrypto.deriveSharedSecret(alice, bob.public)
+        val secretB = LanCrypto.deriveSharedSecret(bob, alice.public)
+        assertArrayEquals(secretA, secretB)
+
+        val salt = "test-session-salt".toByteArray()
+        val sender = LanSessionCipher(LanCrypto.deriveAesKey(secretA, salt), LanCrypto.ROLE_SENDER)
+        val receiver = LanSessionCipher(LanCrypto.deriveAesKey(secretB, salt), LanCrypto.ROLE_RECEIVER)
+
+        val msg = "사이렌이 멈출 때까지 - 테스트 페이로드".toByteArray(Charsets.UTF_8)
+        val encrypted = sender.encrypt(msg, FrameCodec.TYPE_FILE_CHUNK)
+        val decrypted = receiver.decrypt(encrypted, LanCrypto.ROLE_SENDER)
+        assertArrayEquals(msg, decrypted)
+
+        sender.close()
+        receiver.close()
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun replayFrameRejected() {
+        val alice = LanCrypto.generateEcKeyPair()
+        val bob = LanCrypto.generateEcKeyPair()
+        val salt = "replay-salt".toByteArray()
+        val key = LanCrypto.deriveAesKey(LanCrypto.deriveSharedSecret(alice, bob.public), salt)
+        val sender = LanSessionCipher(key.copyOf(), LanCrypto.ROLE_SENDER)
+        val receiver = LanSessionCipher(key.copyOf(), LanCrypto.ROLE_RECEIVER)
+
+        val f1 = sender.encrypt("hello".toByteArray(), FrameCodec.TYPE_TEXT_SHARE)
+        receiver.decrypt(f1, LanCrypto.ROLE_SENDER)
+        receiver.decrypt(f1, LanCrypto.ROLE_SENDER) // must throw
+    }
+
+    @Test
+    fun frameCodecAndSanitizer() {
+        val buf = ByteArrayOutputStream()
+        val payload = "hello-waveshare".toByteArray()
+        FrameCodec.writeFrame(DataOutputStream(buf), FrameCodec.TYPE_PAIR_REQ, 7L, payload)
+        val parsed = FrameCodec.readFrame(DataInputStream(ByteArrayInputStream(buf.toByteArray())))
+        assertEquals(FrameCodec.TYPE_PAIR_REQ, parsed.type)
+        assertEquals(7L, parsed.seq)
+        assertArrayEquals(payload, parsed.payload)
+
+        assertEquals("passwd", FrameCodec.sanitizeFileName("../../etc/passwd"))
+        assertTrue(FrameCodec.isPotentiallyDangerousFile("app-release.apk"))
+        assertFalse(FrameCodec.isPotentiallyDangerousFile("episode01.mp3"))
+    }
+}
