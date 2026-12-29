@@ -190,6 +190,19 @@
     <string name="files_recent_empty">최근 열람 기록이 없어요\n파일을 열면 여기에 모여요</string>
     <string name="files_preview_unsupported">이 파일은 여기서 미리 볼 수 없어요. 다른 앱으로 열어 주세요.</string>
     <string name="files_zip_entry_meta">압축 파일 안 항목</string>
+    <string name="files_archive_meta">%1$s · %2$d%% 절약</string>
+    <string name="files_archive_info_body">이름: %1$s\n경로: %2$s\n종류: %3$s\n원본 크기: %4$s\n압축 크기: %5$s\n절약: %6$s\n수정일: %7$s</string>
+    <string name="files_extract_here">여기에 해제</string>
+    <string name="files_extract_new_folder">새 폴더에 해제</string>
+    <string name="files_extract_pick_location">위치 선택해서 해제</string>
+    <string name="files_extract_no_folder">풀 폴더가 없어서 위치를 골라 주세요</string>
+    <string name="files_compress_level_title">압축 수준</string>
+    <string name="files_compress_fast">빠르게 (크기는 조금 커요)</string>
+    <string name="files_compress_normal">보통</string>
+    <string name="files_compress_max">최대 (시간이 더 걸려요)</string>
+    <string name="files_archive_progress">%1$d / %2$d개 처리 중…</string>
+    <string name="files_archive_cancelled">취소했어요</string>
+    <string name="files_archive_move_first">압축할 폴더로 먼저 이동해 주세요</string>
     <string name="files_delete_choice">휴지통으로 이동하면 나중에 복원할 수 있어요.</string>
 
     <!-- Wave 3 · 모든 파일 접근 (Android 11+) -->
