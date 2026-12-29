@@ -30,12 +30,14 @@ class CoreProtocolTest {
         assertArrayEquals(secretA, secretB)
 
         val salt = "test-session-salt".toByteArray()
-        val sender = LanSessionCipher(LanCrypto.deriveAesKey(secretA, salt), LanCrypto.ROLE_SENDER)
-        val receiver = LanSessionCipher(LanCrypto.deriveAesKey(secretB, salt), LanCrypto.ROLE_RECEIVER)
+        val (aSend, aRecv) = LanCrypto.deriveDirectionalKeys(secretA, salt)
+        val (bSend, bRecv) = LanCrypto.deriveDirectionalKeys(secretB, salt)
+        val sender = LanSessionCipher(aSend, aRecv, LanCrypto.ROLE_SENDER)
+        val receiver = LanSessionCipher(bRecv, bSend, LanCrypto.ROLE_RECEIVER)
 
         val msg = "사이렌이 멈출 때까지 - 테스트 페이로드".toByteArray(Charsets.UTF_8)
         val encrypted = sender.encrypt(msg, FrameCodec.TYPE_FILE_CHUNK)
-        val decrypted = receiver.decrypt(encrypted, LanCrypto.ROLE_SENDER)
+        val decrypted = receiver.decrypt(encrypted)
         assertArrayEquals(msg, decrypted)
 
         sender.close()
@@ -47,13 +49,29 @@ class CoreProtocolTest {
         val alice = LanCrypto.generateEcKeyPair()
         val bob = LanCrypto.generateEcKeyPair()
         val salt = "replay-salt".toByteArray()
-        val key = LanCrypto.deriveAesKey(LanCrypto.deriveSharedSecret(alice, bob.public), salt)
-        val sender = LanSessionCipher(key.copyOf(), LanCrypto.ROLE_SENDER)
-        val receiver = LanSessionCipher(key.copyOf(), LanCrypto.ROLE_RECEIVER)
+        val (send, recv) = LanCrypto.deriveDirectionalKeys(
+            LanCrypto.deriveSharedSecret(alice, bob.public), salt
+        )
+        val sender = LanSessionCipher(send.copyOf(), recv.copyOf(), LanCrypto.ROLE_SENDER)
+        val receiver = LanSessionCipher(recv.copyOf(), send.copyOf(), LanCrypto.ROLE_RECEIVER)
 
         val f1 = sender.encrypt("hello".toByteArray(), FrameCodec.TYPE_TEXT_SHARE)
-        receiver.decrypt(f1, LanCrypto.ROLE_SENDER)
-        receiver.decrypt(f1, LanCrypto.ROLE_SENDER) // must throw
+        receiver.decrypt(f1)
+        receiver.decrypt(f1) // must throw
+    }
+
+    @Test(expected = Exception::class)
+    fun tamperedCiphertextRejected() {
+        val alice = LanCrypto.generateEcKeyPair()
+        val bob = LanCrypto.generateEcKeyPair()
+        val (send, recv) = LanCrypto.deriveDirectionalKeys(
+            LanCrypto.deriveSharedSecret(alice, bob.public), "tamper-salt".toByteArray()
+        )
+        val sender = LanSessionCipher(send.copyOf(), recv.copyOf(), LanCrypto.ROLE_SENDER)
+        val receiver = LanSessionCipher(recv.copyOf(), send.copyOf(), LanCrypto.ROLE_RECEIVER)
+        val frame = sender.encrypt("hello".toByteArray(), FrameCodec.TYPE_TEXT_SHARE)
+        frame.ciphertext[0] = (frame.ciphertext[0].toInt() xor 1).toByte()
+        receiver.decrypt(frame) // GCM tag must reject
     }
 
     @Test
@@ -67,6 +85,8 @@ class CoreProtocolTest {
         assertArrayEquals(payload, parsed.payload)
 
         assertEquals("passwd", FrameCodec.sanitizeFileName("../../etc/passwd"))
+        assertEquals("file.mp3apk", FrameCodec.sanitizeFileName("file.mp3\u202Eapk"))
+        assertEquals("hidden.txt", FrameCodec.sanitizeFileName("...hidden.txt"))
         assertTrue(FrameCodec.isPotentiallyDangerousFile("app-release.apk"))
         assertFalse(FrameCodec.isPotentiallyDangerousFile("episode01.mp3"))
     }

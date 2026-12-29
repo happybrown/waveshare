@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.storage.StorageAdapter
@@ -20,14 +22,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var discovery: UdpDiscoveryEngine
     private lateinit var storage: StorageAdapter
     private var selectedFolderUri: Uri? = null
+    private var scanning = true
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching { storage.persistTreePermission(uri) }
+            val persisted = runCatching { storage.persistTreePermission(uri) }.isSuccess
             selectedFolderUri = uri
-            binding.txtSavePath.text = "저장 위치: ${uri.lastPathSegment ?: uri}"
+            if (persisted) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_FOLDER_URI, uri.toString()).apply()
+            }
+            binding.txtSavePath.text = "저장 위치: ${uri.lastPathSegment ?: uri}" +
+                if (persisted) "" else " (권한 유지 실패)"
         }
     }
 
@@ -55,12 +63,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_FOLDER_URI, null)
+            ?.let { saved ->
+                selectedFolderUri = Uri.parse(saved)
+                binding.txtSavePath.text = "저장 위치: ${selectedFolderUri?.lastPathSegment ?: saved}"
+            }
+
         binding.btnToggleScan.setOnClickListener {
-            discovery.start(lifecycleScope)
-            binding.txtScanStatus.text = "주변 기기 탐색 중 (UDP :${UdpDiscoveryEngine.DEFAULT_DISCOVERY_PORT})"
+            if (scanning) {
+                discovery.stop(); scanning = false
+                binding.txtScanStatus.text = "탐색 중지됨"
+            } else {
+                discovery.start(lifecycleScope); scanning = true
+                binding.txtScanStatus.text = "주변 기기 탐색 중 (UDP :${UdpDiscoveryEngine.DEFAULT_DISCOVERY_PORT})"
+            }
         }
 
         lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
             discovery.peers.collect { peers ->
                 if (peers.isEmpty()) {
                     binding.txtPeers.text = "발견된 주변 기기 없음\n(같은 Wi-Fi 연결 확인)"
@@ -70,6 +90,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            }
         }
 
         handleShareIntent(intent)
@@ -77,12 +98,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleShareIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
-        discovery.start(lifecycleScope)
+        if (scanning) discovery.start(lifecycleScope)
     }
 
     override fun onStop() {
@@ -93,14 +115,21 @@ class MainActivity : AppCompatActivity() {
     private fun handleShareIntent(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_SEND -> {
+                val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                if (!text.isNullOrBlank()) {
-                    Toast.makeText(this, "공유 텍스트 준비됨 (${text.length}자)", Toast.LENGTH_SHORT).show()
+                when {
+                    stream != null -> Toast.makeText(this, "공유 파일 준비됨", Toast.LENGTH_SHORT).show()
+                    !text.isNullOrBlank() ->
+                        Toast.makeText(this, "공유 텍스트 준비됨 (${text.length}자)", Toast.LENGTH_SHORT).show()
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                Toast.makeText(this, "다중 파일 공유 수신 대기", Toast.LENGTH_SHORT).show()
+                val streams = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                Toast.makeText(this, "다중 파일 ${streams?.size ?: 0}개 공유 수신 대기", Toast.LENGTH_SHORT).show()
             }
         }
     }
 }
+
+private const val PREFS = "waveshare"
+private const val KEY_FOLDER_URI = "folder_uri"
