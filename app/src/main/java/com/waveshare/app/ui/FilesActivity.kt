@@ -766,10 +766,12 @@ class FilesActivity : AppCompatActivity() {
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.MIME_TYPE
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATA
         )
         if (Build.VERSION.SDK_INT >= 29) projection += MediaStore.MediaColumns.RELATIVE_PATH
-        else projection += MediaStore.MediaColumns.DATA
+        val isFilesCollection = collection == MediaStore.Files.getContentUri("external")
+        if (isFilesCollection) projection += MediaStore.Files.FileColumns.MEDIA_TYPE
         val out = mutableListOf<Entry>()
         contentResolver.query(
             collection, projection.toTypedArray(), selection, args,
@@ -780,14 +782,31 @@ class FilesActivity : AppCompatActivity() {
             val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
             val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
             val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            val mediaTypeCol = if (isFilesCollection) {
+                cursor.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            } else {
+                -1
+            }
             val pathCol = if (Build.VERSION.SDK_INT >= 29) {
                 cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             } else {
-                cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                dataCol
             }
             while (cursor.moveToNext() && out.size < 1000) {
                 val name = cursor.getString(nameCol) ?: continue
                 val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                // MediaStore.Files includes directory rows (e.g. Download, Telegram, BOOT, EFI with 3.4 KB inode size).
+                if (dataPath != null && runCatching { File(dataPath).isDirectory }.getOrDefault(false)) {
+                    continue
+                }
+                if (isFilesCollection && cat != "document" && mediaTypeCol >= 0 && !cursor.isNull(mediaTypeCol)) {
+                    val mediaType = cursor.getInt(mediaTypeCol)
+                    if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE && mime == null) {
+                        continue
+                    }
+                }
                 if (cat == "document" && FileNames.categoryOf(name, mime) != "document") continue
                 // MediaStore.DATE_MODIFIED is in SECONDS; normalizeEpoch converts to millis
                 // (and leaves already-millisecond values untouched).
@@ -800,7 +819,7 @@ class FilesActivity : AppCompatActivity() {
                     size = rawSize,
                     modified = FileMetadataFormat.normalizeEpoch(rawDate),
                     mime = mime,
-                    path = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
+                    path = dataPath ?: (if (pathCol >= 0) cursor.getString(pathCol) ?: "" else "")
                 )
             }
         }
