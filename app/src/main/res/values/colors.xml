@@ -64,4 +64,7 @@
     <color name="ws_on_error">#FFFFFF</color>
     <color name="ws_error_container">#FEE2E2</color>
     <color name="ws_on_error_container">#7F1D1D</color>
+
+    <!-- Adaptive launcher icon backdrop: blends with the frost-light wave folder art edges -->
+    <color name="ic_launcher_background">#EEF5FB</color>
 </resources>
