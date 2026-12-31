@@ -76,7 +76,8 @@
             android:ellipsize="middle"
             android:gravity="center"
             android:maxLines="1"
-            android:paddingHorizontal="2dp"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
             android:textColor="@color/ws_text_primary"
             android:textSize="12sp"
             android:textStyle="bold" />

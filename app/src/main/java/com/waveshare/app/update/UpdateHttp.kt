@@ -59,6 +59,36 @@ internal object UpdateHttp {
     }
 
     /**
+     * Where a redirect to [location] from [current] leads, or null when that leaves the policy:
+     * the location is resolved against the current address (relative or absolute) and the result
+     * must pass [allowed] (by default this file's GitHub HTTPS allowlist).
+     */
+    fun resolveRedirect(
+        current: String,
+        location: String,
+        allowed: (String) -> Boolean = { isAllowedUrl(it) },
+    ): String? {
+        val next = try {
+            URL(URL(current), location).toString()
+        } catch (e: Exception) {
+            return null
+        }
+        return next.takeIf { allowed(it) }
+    }
+
+    /**
+     * The response's declared length as a long, or -1 when the server did not say.
+     * HttpURLConnection.getContentLengthLong() is API 24+ (a NoSuchMethodError on the Galaxy
+     * Tab A6 7.0, Android 5.1 / API 22), so the header is read directly and the int getter is
+     * kept only as a fallback.
+     */
+    fun declaredLength(conn: HttpURLConnection): Long {
+        val header = conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull()
+        if (header != null) return header
+        return conn.contentLength.toLong()
+    }
+
+    /**
      * Fetches [rawUrl] and returns its body, or null when anything is off: not an allowed URL,
      * a redirect off the allowlist, more than [maxRedirects] hops, a non-200 answer, more than
      * [maxBytes] bytes, a network error or a timeout. Never throws.
@@ -81,18 +111,12 @@ internal object UpdateHttp {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location") ?: return null
-                    val next = try {
-                        URL(URL(current), location).toString()
-                    } catch (e: Exception) {
-                        return null
-                    }
                     if (++redirects > MAX_REDIRECTS) return null
-                    if (!isAllowedUrl(next)) return null
-                    current = next
+                    current = resolveRedirect(current, location) ?: return null
                     continue
                 }
                 if (code != HttpURLConnection.HTTP_OK) return null
-                val declared = conn.contentLengthLong
+                val declared = declaredLength(conn)
                 if (declared > maxBytes) return null
                 val out = ByteArrayOutputStream()
                 conn.inputStream.use { input ->

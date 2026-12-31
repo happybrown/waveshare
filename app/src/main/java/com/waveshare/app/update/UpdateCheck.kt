@@ -101,8 +101,9 @@ object UpdateCheck {
 
     /**
      * Asks GitHub now, as the user asked in Settings, and hands [onResult] (on the main thread)
-     * what it found, whether or not that version was told of or skipped before: they asked. The
-     * silent check's wait starts over from now.
+     * what it found, whether or not that version was told of or skipped before: they asked. Once
+     * GitHub answers, the silent check's 12-hour wait starts over from then; a failed request
+     * leaves it alone so the next launch tries again.
      */
     fun checkNow(
         prefs: SharedPreferences,
@@ -111,7 +112,6 @@ object UpdateCheck {
         korean: Boolean,
         onResult: (Result) -> Unit,
     ) {
-        prefs.edit().putLong(KEY_CHECKED_AT, System.currentTimeMillis()).apply()
         scope.launch {
             val answer = withContext(Dispatchers.IO) {
                 UpdateHttp.get(API_LATEST, MAX_BYTES, TIMEOUT_MS)
@@ -121,6 +121,8 @@ object UpdateCheck {
                 return@launch
             }
             val release = parse(answer, current, korean)
+            // Only an answer GitHub actually gave counts: the silent launch check's wait
+            // starts over from here (see checkIfDue).
             answered(prefs, answer)
             onResult(release?.let { Result.Newer(it) } ?: Result.Latest)
         }
@@ -142,7 +144,8 @@ object UpdateCheck {
         val last = prefs.getLong(KEY_CHECKED_AT, 0L)
         // A clock set back counts as due rather than leaving the check stuck for the difference.
         if (now - last in 0 until CHECK_INTERVAL_MS) return
-        prefs.edit().putLong(KEY_CHECKED_AT, now).apply()
+        // KEY_CHECKED_AT is written only once GitHub answers (see answered()): recording it
+        // before the request meant one offline launch silenced the check for 12 hours.
         scope.launch {
             val answer = withContext(Dispatchers.IO) {
                 UpdateHttp.get(API_LATEST, MAX_BYTES, TIMEOUT_MS)
@@ -156,11 +159,17 @@ object UpdateCheck {
         }
     }
 
-    /** Notes an answer for Settings' state line: when it came, and the newest version it named. */
+    /**
+     * Notes an answer for Settings' state line: when it came, and the newest version it named.
+     * The silent check's 12-hour wait ([KEY_CHECKED_AT]) starts over only here, after a real
+     * answer from GitHub, so a launch without a network is retried on the next one.
+     */
     private fun answered(prefs: SharedPreferences, answer: String) {
         val newest = parse(answer, "0", korean = false)?.version
+        val now = System.currentTimeMillis()
         prefs.edit()
-            .putLong(KEY_ANSWERED_AT, System.currentTimeMillis())
+            .putLong(KEY_CHECKED_AT, now)
+            .putLong(KEY_ANSWERED_AT, now)
             .putString(KEY_LATEST, newest)
             .apply()
     }
@@ -362,8 +371,15 @@ object UpdateCheck {
             .replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1")
             .replace(Regex("""\s+by @[A-Za-z0-9_.-]+ in https?://\S+"""), "")
             .replace("**", "").replace("__", "").replace("`", "")
-        val out = StringBuilder()
-        text.codePoints().forEach { cp -> out.appendCodePoint(if (printable(cp)) cp else ' '.code) }
+        val out = StringBuilder(text.length)
+        // Code-point walk by hand: String.codePoints() is API 24+, and the Galaxy Tab A6 7.0
+        // (Android 5.1, API 22) would crash with NoSuchMethodError while parsing notes.
+        var index = 0
+        while (index < text.length) {
+            val cp = Character.codePointAt(text, index)
+            index += Character.charCount(cp)
+            out.appendCodePoint(if (printable(cp)) cp else ' '.code)
+        }
         val clean = out.toString().replace(Regex("""\s+"""), " ").trim()
         return if (clean.length <= MAX_LINE) clean else clean.take(MAX_LINE - 1).trimEnd() + "…"
     }

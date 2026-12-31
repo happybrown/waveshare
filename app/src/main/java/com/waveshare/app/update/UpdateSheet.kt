@@ -49,6 +49,12 @@ import java.util.TimeZone
  * may install unknown apps; when it may not, Settings opens and the install resumes on return.
  * The installer's answer (confirmation screen, success or failure) goes to UpdateInstallReceiver.
  *
+ * Neither the download nor the install belongs to this screen: the download runs in
+ * UpdateDownloadManager's process scope and the install session in [installScope]. This sheet
+ * only observes and draws them, so rotating the phone mid-download keeps the download going
+ * (and the file in the cache); the recreated screen shows the sheet again via [showIfActive]
+ * and reconnects to the same session.
+ *
  * Mirrors hush-browser's UpdateSheet, except WaveShare installs through the package installer
  * directly (REQUEST_INSTALL_PACKAGES) instead of saving the file to Downloads first.
  */
@@ -70,6 +76,23 @@ object UpdateSheet {
     fun canInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
+    /**
+     * Shows the sheet again on a recreated screen (after rotation) when the update download
+     * this sheet started is still running, or finished while no screen was attached. Returns
+     * true when a sheet was shown.
+     */
+    fun showIfActive(
+        activity: AppCompatActivity,
+        prefs: SharedPreferences,
+        onClose: () -> Unit = {},
+    ): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return false
+        val release = UpdateDownloadManager.release ?: return false
+        if (!UpdateDownloadManager.hasLiveSession) return false
+        show(activity, release, prefs, onClose)
+        return true
+    }
+
     fun show(
         activity: AppCompatActivity,
         release: UpdateCheck.Release,
@@ -77,7 +100,6 @@ object UpdateSheet {
         onClose: () -> Unit = {},
     ) {
         val v = SheetUpdateBinding.inflate(activity.layoutInflater)
-        val update = UpdateDownload(activity.applicationContext)
         val current = UpdateCheck.installedVersion(activity)
         val apk = release.apk
         val density = activity.resources.displayMetrics.density
@@ -102,8 +124,8 @@ object UpdateSheet {
         // Assigned as the sheet is shown below; no listener runs before then.
         lateinit var dialog: Dialog
         var step = Step.READY
-        var job: Job? = null
         var installJob: Job? = null
+        var sessionJob: Job? = null
         var closed = false
         var file: File? = null
 
@@ -232,10 +254,13 @@ object UpdateSheet {
                 v.btnPrimary.text = activity.getString(R.string.update_button_open_settings)
                 openUnknownSourcesSettings()
             }
+            // The download is done with: hand the session over to the installer so a re-shown
+            // sheet (after rotation) does not try to install it a second time. After the step
+            // above is set, so the Idle this publishes is not read as "cancelled".
+            UpdateDownloadManager.consume()
         }
 
-        fun startDownload() {
-            val a = apk ?: return
+        fun showDownloadingUi() {
             step = Step.DOWNLOADING
             v.btnSkip.isVisible = false
             v.btnLater.isVisible = true
@@ -250,16 +275,48 @@ object UpdateSheet {
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
             v.status.text = activity.getString(R.string.update_downloading_indeterminate)
             v.progress.setProgressCompat(0, false)
-            job = activity.lifecycleScope.launch {
-                val (downloaded, failure) = update.download(release) { read, total ->
-                    if (step == Step.DOWNLOADING) updateProgress(read, total)
-                }
-                job = null
-                if (!isActive) return@launch
-                if (downloaded == null) {
-                    showFailed(failure)
-                } else {
-                    onDownloaded(downloaded)
+        }
+
+        fun startDownload() {
+            if (apk == null) return
+            showDownloadingUi()
+            // Runs in UpdateDownloadManager's process scope: rotating the screen does not
+            // cancel the download or delete its file.
+            UpdateDownloadManager.start(activity.applicationContext, release)
+        }
+
+        // Draws the process-scope download session on this screen. Rotation cancels this
+        // collector (with the activity), never the download; the recreated screen's sheet
+        // subscribes again (see the end of show()) and picks the session up where it is.
+        fun observeSession() {
+            sessionJob = activity.lifecycleScope.launch {
+                UpdateDownloadManager.state.collect { s ->
+                    if (closed) return@collect
+                    val stateVersion = when (s) {
+                        is UpdateDownloadManager.State.Downloading -> s.release.version
+                        is UpdateDownloadManager.State.Done -> s.release.version
+                        is UpdateDownloadManager.State.Failed -> s.release.version
+                        UpdateDownloadManager.State.Idle -> null
+                    }
+                    // A session for another version is not this sheet's business.
+                    if (stateVersion != null && stateVersion != release.version) return@collect
+                    when (s) {
+                        is UpdateDownloadManager.State.Downloading -> {
+                            if (step == Step.READY || step == Step.DOWNLOADING) {
+                                if (step != Step.DOWNLOADING) showDownloadingUi()
+                                updateProgress(s.read, s.total)
+                            }
+                        }
+                        is UpdateDownloadManager.State.Done -> {
+                            if (step == Step.DOWNLOADING || step == Step.READY) onDownloaded(s.file)
+                        }
+                        is UpdateDownloadManager.State.Failed -> {
+                            if (step == Step.DOWNLOADING) showFailed(s.failure)
+                        }
+                        UpdateDownloadManager.State.Idle -> {
+                            if (step == Step.DOWNLOADING) resetToReady()
+                        }
+                    }
                 }
             }
         }
@@ -302,9 +359,7 @@ object UpdateSheet {
         }
         v.btnLater.setOnClickListener {
             if (step == Step.DOWNLOADING) {
-                job?.cancel()
-                job = null
-                UpdateDownload.clearCache(activity)
+                UpdateDownloadManager.cancel(activity)
                 file = null
                 resetToReady()
             } else {
@@ -342,21 +397,28 @@ object UpdateSheet {
         }
         dialog.setOnDismissListener {
             closed = true
-            job?.cancel()
-            job = null
-            // Rotation dismisses the sheet too, but the install runs in a process scope
-            // and should finish; only an explicit dismiss cancels it.
+            sessionJob?.cancel()
+            // Rotation dismisses the sheet too, but the download (UpdateDownloadManager) and
+            // the install (installScope) run in process scopes and should finish; only an
+            // explicit dismiss cancels them.
             if (!activity.isChangingConfigurations) {
                 installJob?.cancel()
                 installJob = null
+                if (step == Step.DOWNLOADING) {
+                    UpdateDownloadManager.cancel(activity)
+                }
+                // The cache only: a downloaded APK a later check may still use stays until clean().
+                if (step == Step.DOWNLOADING || step == Step.FAILED) UpdateDownload.clearCache(activity)
+                if (step == Step.FAILED) UpdateDownloadManager.reset()
             }
             activity.lifecycle.removeObserver(watcher)
-            // The cache only: a downloaded APK a later check may still use stays until clean().
-            if (step == Step.DOWNLOADING || step == Step.FAILED) UpdateDownload.clearCache(activity)
             onClose()
         }
         resetToReady()
         dialog.show()
+        // After the dialog is up: a session already running for this version (the screen was
+        // rotated mid-download) is drawn immediately instead of the READY layout.
+        observeSession()
 
         // Long release notes scroll inside the sheet instead of pushing the answers off screen.
         val maxNotesHeight = px(MAX_NOTES_HEIGHT_DP)

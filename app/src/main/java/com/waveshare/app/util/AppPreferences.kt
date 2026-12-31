@@ -144,7 +144,12 @@ object AppPreferences {
     fun sanitizeDisplayName(raw: String?): String? {
         if (raw == null) return null
         val out = StringBuilder(raw.length)
-        raw.codePoints().forEach { cp ->
+        // Code-point walk by hand: String.codePoints() is API 24+, and Galaxy Tab A6 7.0
+        // (Android 5.1, API 22) would crash with NoSuchMethodError on every name save.
+        var index = 0
+        while (index < raw.length) {
+            val cp = Character.codePointAt(raw, index)
+            index += Character.charCount(cp)
             when {
                 Character.isWhitespace(cp) || Character.isSpaceChar(cp) -> out.append(' ')
                 isDisplayable(cp) -> out.appendCodePoint(cp)

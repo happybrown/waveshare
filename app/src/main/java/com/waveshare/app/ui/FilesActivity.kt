@@ -161,6 +161,12 @@ class FilesActivity : AppCompatActivity() {
     private val childCountPending = HashSet<String>()
     private var childCountGeneration = 0
 
+    /**
+     * Which refresh() is the latest. An IO load that finishes after the user already moved to
+     * another folder, mode or search query is dropped instead of overwriting the newer list.
+     */
+    private var loadGeneration = 0
+
     /** True while the selection chrome (header pills + floating action bar) is showing. */
     private var selectionChromeShown = false
 
@@ -260,6 +266,19 @@ class FilesActivity : AppCompatActivity() {
         mode = savedInstanceState?.getString(STATE_MODE)
             ?.let { runCatching { Mode.valueOf(it) }.getOrNull() } ?: Mode.HOME
         category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
+        // ZIP contents and the copy/cut clipboard survive rotation too: without them a rotated
+        // ZIP view came back empty (and back went HOME) and the paste button disappeared.
+        zipSource = savedInstanceState?.getString(STATE_ZIP_SOURCE)?.let { raw ->
+            runCatching { stateEntryFromJson(JSONObject(raw)) }.getOrNull()
+        }
+        zipPrefix = savedInstanceState?.getString(STATE_ZIP_PREFIX, "") ?: ""
+        clipboard = savedInstanceState?.getString(STATE_CLIPBOARD)?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { stateEntryFromJson(arr.optJSONObject(it)) }
+            }.getOrDefault(emptyList())
+        } ?: emptyList()
+        clipboardCut = savedInstanceState?.getBoolean(STATE_CLIPBOARD_CUT, false) ?: false
         binding.editFilesSearch.setText(query)
 
         binding.btnFilesBack.setOnClickListener { goBack() }
@@ -355,7 +374,57 @@ class FilesActivity : AppCompatActivity() {
         outState.putString(STATE_QUERY, query)
         outState.putString(STATE_MODE, mode.name)
         outState.putString(STATE_CATEGORY, category)
+        zipSource?.let { outState.putString(STATE_ZIP_SOURCE, stateEntryToJson(it).toString()) }
+        outState.putString(STATE_ZIP_PREFIX, zipPrefix)
+        if (clipboard.isNotEmpty()) {
+            val arr = JSONArray()
+            clipboard.forEach { arr.put(stateEntryToJson(it)) }
+            outState.putString(STATE_CLIPBOARD, arr.toString())
+        }
+        outState.putBoolean(STATE_CLIPBOARD_CUT, clipboardCut)
     }
+
+    /** One entry as JSON for savedInstanceState (the ZIP source and the clipboard list). */
+    private fun stateEntryToJson(entry: Entry): JSONObject = JSONObject().apply {
+        put("uri", entry.uri.toString())
+        put("name", entry.name)
+        put("dir", entry.isDirectory)
+        put("size", entry.size)
+        put("modified", entry.modified)
+        put("mime", entry.mime ?: JSONObject.NULL)
+        put("path", entry.path)
+        put("header", entry.header ?: JSONObject.NULL)
+        put("zipEntry", entry.zipEntry ?: JSONObject.NULL)
+        put("compressedSize", entry.compressedSize)
+        put("zipChildCount", entry.zipChildCount)
+        put("trashId", entry.trashId ?: JSONObject.NULL)
+        put("file", entry.file?.absolutePath ?: JSONObject.NULL)
+    }
+
+    /** The entry [stateEntryToJson] wrote back, or null when the object is not one. */
+    private fun stateEntryFromJson(obj: JSONObject?): Entry? {
+        if (obj == null) return null
+        val rawUri = obj.optString("uri", "")
+        if (rawUri.isEmpty()) return null
+        return Entry(
+            uri = Uri.parse(rawUri),
+            name = obj.optString("name", ""),
+            isDirectory = obj.optBoolean("dir", false),
+            size = obj.optLong("size", 0L),
+            modified = obj.optLong("modified", 0L),
+            mime = jsonText(obj, "mime"),
+            path = obj.optString("path", ""),
+            header = jsonText(obj, "header"),
+            zipEntry = jsonText(obj, "zipEntry"),
+            compressedSize = obj.optLong("compressedSize", -1L),
+            zipChildCount = obj.optInt("zipChildCount", -1),
+            trashId = jsonText(obj, "trashId"),
+            file = jsonText(obj, "file")?.let { File(it) }
+        )
+    }
+
+    private fun jsonText(obj: JSONObject, key: String): String? =
+        if (obj.has(key) && !obj.isNull(key)) obj.optString(key) else null
 
     /**
      * Refreshes automatically when the user comes back from the all-files-access setting,
@@ -528,10 +597,13 @@ class FilesActivity : AppCompatActivity() {
         renderAccessBanner()
         binding.progressFiles.visibility = View.VISIBLE
         val currentMode = mode
+        val generation = ++loadGeneration
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching { loadEntries(currentMode) }.getOrNull()
             }
+            // A newer refresh (folder, mode or search changed while this IO ran) owns the list.
+            if (generation != loadGeneration) return@launch
             binding.progressFiles.visibility = View.GONE
             if (loaded == null) {
                 toast(getString(R.string.files_root_lost))
@@ -3414,7 +3486,12 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun deleteTrashItem(id: String): Boolean {
-        val removed = File(trashDir(), id).deleteRecursively()
+        val target = File(trashDir(), id)
+        val removed = if (target.exists()) target.deleteRecursively() else true
+        // Only forget an item whose data is really gone: when the delete failed its metadata
+        // stays, so the file is still listed (and reachable) in the trash instead of becoming
+        // an orphan in the trash folder that nothing in the UI points to.
+        if (!removed) return false
         val array = jsonList(KEY_TRASH)
         val next = JSONArray()
         for (i in 0 until array.length()) {
@@ -3422,7 +3499,7 @@ class FilesActivity : AppCompatActivity() {
             if (obj.optString("id") != id) next.put(obj)
         }
         saveJsonList(KEY_TRASH, next)
-        return removed
+        return true
     }
 
     private fun confirmEmptyTrash() {
@@ -3544,6 +3621,10 @@ class FilesActivity : AppCompatActivity() {
         private const val STATE_MODE = "state_mode"
         private const val STATE_CATEGORY = "state_category"
         private const val STATE_FS_STACK = "state_fs_stack"
+        private const val STATE_ZIP_SOURCE = "state_zip_source"
+        private const val STATE_ZIP_PREFIX = "state_zip_prefix"
+        private const val STATE_CLIPBOARD = "state_clipboard"
+        private const val STATE_CLIPBOARD_CUT = "state_clipboard_cut"
 
         /** Opened from the home category tiles. */
         const val EXTRA_CATEGORY = "extra_category"
