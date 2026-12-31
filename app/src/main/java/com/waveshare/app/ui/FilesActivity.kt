@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -51,6 +53,7 @@ import com.waveshare.app.databinding.ItemFileHeaderBinding
 import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.AppPreferences
 import com.waveshare.app.util.ArchiveFormats
+import com.waveshare.app.util.ArchiveIndexCache
 import com.waveshare.app.util.ArchiveItemInfo
 import com.waveshare.app.util.ArchiveKind
 import com.waveshare.app.util.ArchiveTree
@@ -68,6 +71,9 @@ import com.waveshare.app.util.ZipEncoding
 import com.waveshare.app.util.SortDirection
 import com.waveshare.app.util.SortKey
 import com.waveshare.app.util.SortPreference
+import com.waveshare.app.util.TextPreviewDecoder
+import com.waveshare.app.util.TrashMeta
+import com.waveshare.app.util.TrashPolicy
 import com.waveshare.app.util.resolveConflictName
 import com.waveshare.app.util.sortFileEntries
 import java.io.File
@@ -166,6 +172,20 @@ class FilesActivity : AppCompatActivity() {
      * another folder, mode or search query is dropped instead of overwriting the newer list.
      */
     private var loadGeneration = 0
+
+    /**
+     * When a listing stopped at its hard cap (MediaStore / recursive search / local scan),
+     * the cap value so the header can tell the user only the first N rows are shown.
+     * 0 means the whole list was loaded.
+     */
+    private var listCapAt = 0
+
+    /** Archive entry listings keyed by uri|size|modified so ZIP search/folder taps do not re-stream it. */
+    private val archiveCache = ArchiveIndexCache<ArchiveItemInfo>()
+
+    /** Debounces expensive search reloads (ZIP listing rebuild, recursive tree walk). */
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private val searchDebounce = Runnable { applySearchQuery() }
 
     /** True while the selection chrome (header pills + floating action bar) is showing. */
     private var selectionChromeShown = false
@@ -324,15 +344,7 @@ class FilesActivity : AppCompatActivity() {
         binding.editFilesSearch.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 query = s?.toString()?.trim().orEmpty()
-                if (mode == Mode.ZIP) {
-                    refresh()
-                } else if (recursiveSearch && mode == Mode.BROWSE && query.isNotEmpty()) {
-                    mode = Mode.SEARCH
-                    refresh()
-                } else {
-                    if (mode == Mode.SEARCH && query.isEmpty()) mode = Mode.BROWSE
-                    applyFilter()
-                }
+                onSearchQueryChanged()
             }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
@@ -482,6 +494,43 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        searchHandler.removeCallbacks(searchDebounce)
+        super.onDestroy()
+    }
+
+    /**
+     * A keystroke either reloads from IO (ZIP contents, recursive folder search) or just
+     * filters the list already in memory. The IO paths wait for a short pause so typing a
+     * word triggers one reload instead of one per character.
+     */
+    private fun onSearchQueryChanged() {
+        searchHandler.removeCallbacks(searchDebounce)
+        val expensive = mode == Mode.ZIP ||
+            (recursiveSearch && (mode == Mode.BROWSE || mode == Mode.SEARCH))
+        if (expensive) {
+            searchHandler.postDelayed(searchDebounce, SEARCH_DEBOUNCE_MS)
+        } else {
+            applySearchQuery()
+        }
+    }
+
+    private fun applySearchQuery() {
+        if (isFinishing || isDestroyed) return
+        when {
+            mode == Mode.ZIP -> refresh()
+            recursiveSearch && mode == Mode.BROWSE && query.isNotEmpty() -> {
+                mode = Mode.SEARCH
+                refresh()
+            }
+            mode == Mode.SEARCH && query.isEmpty() -> {
+                mode = Mode.BROWSE
+                refresh()
+            }
+            else -> applyFilter()
+        }
+    }
+
     private fun applyViewMode() {
         binding.listFiles.visibility = if (gridView) View.GONE else View.VISIBLE
         binding.gridFiles.visibility = if (gridView) View.VISIBLE else View.GONE
@@ -608,8 +657,10 @@ class FilesActivity : AppCompatActivity() {
             if (loaded == null) {
                 toast(getString(R.string.files_root_lost))
                 entries = emptyList()
+                listCapAt = 0
             } else {
-                entries = loaded
+                entries = loaded.entries
+                listCapAt = loaded.cappedAt
             }
             binding.txtFilesPath.text = titleForMode()
             renderBreadcrumbs()
@@ -661,26 +712,34 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadEntries(forMode: Mode): List<Entry> {
+    /** A loaded list plus the cap it hit (0 = complete list). */
+    private data class Capped(val entries: List<Entry>, val cappedAt: Int = 0)
+
+    private fun loadEntries(forMode: Mode): Capped {
+        // Trash cleanup is automatic: purge entries older than 30 days whenever the user
+        // opens the trash or the home screen (runs on the IO loader thread).
+        if (forMode == Mode.HOME || forMode == Mode.TRASH) {
+            runCatching { purgeExpiredTrash() }
+        }
         val raw = when (forMode) {
-            Mode.HOME, Mode.RECENT -> recentEntries()
+            Mode.HOME, Mode.RECENT -> Capped(recentEntries())
             Mode.BROWSE -> {
-                val dir = currentDir() ?: return emptyList()
+                val dir = currentDir() ?: return Capped(emptyList())
                 val children = dir.listFiles()
                 for (child in children) {
                     if (!child.isDirectory) continue
                     val count = visibleChildCount(child.listFiles())
                     if (count != null) childCountCache[child.uri.toString()] = count
                 }
-                children.map { entryOf(it) }
+                Capped(children.map { entryOf(it) })
             }
             Mode.CATEGORY -> categoryEntries()
-            Mode.FAVORITES -> favoriteEntries()
-            Mode.TRASH -> trashEntries()
+            Mode.FAVORITES -> Capped(favoriteEntries())
+            Mode.TRASH -> Capped(trashEntries())
             Mode.SEARCH -> recursiveSearchEntries()
-            Mode.ZIP -> zipEntries()
+            Mode.ZIP -> Capped(zipEntries())
         }
-        val resolved = raw.map { entry ->
+        val resolved = raw.entries.map { entry ->
             if (entry.header == null && !entry.isDirectory && entry.size <= 0L && entry.trashId == null) {
                 val known = resolveUnknownSize(entry)
                 if (known != entry.size) entry.copy(size = known) else entry
@@ -688,7 +747,7 @@ class FilesActivity : AppCompatActivity() {
         }
         primeChildCounts(resolved)
         val filtered = resolved.filter { showHidden || !FileNames.isHiddenName(it.name) }
-        return sortEntries(filtered)
+        return Capped(sortEntries(filtered), raw.cappedAt)
     }
 
     /** Number of children a folder row shows: hidden entries stay out unless [showHidden]. */
@@ -750,9 +809,9 @@ class FilesActivity : AppCompatActivity() {
      * Documents / recent categories read the real filesystem so non-media
      * files (PDF, HWP, DOCX, ZIP, APK…) that MediaStore never exposes appear.
      */
-    private fun categoryEntries(): List<Entry> = when {
-        fsStack.isNotEmpty() -> fsDirEntries(fsStack.last())
-        category == "download" && allFilesAccess -> fsDirEntries(LocalFiles.downloadDirectory())
+    private fun categoryEntries(): Capped = when {
+        fsStack.isNotEmpty() -> Capped(fsDirEntries(fsStack.last()))
+        category == "download" && allFilesAccess -> Capped(fsDirEntries(LocalFiles.downloadDirectory()))
         category == "document" && allFilesAccess -> fsDocumentEntries()
         category == "recent" && allFilesAccess -> fsRecentEntries()
         else -> mediaStoreEntries(category)
@@ -763,23 +822,29 @@ class FilesActivity : AppCompatActivity() {
         return files.map { entryOfFile(it) }
     }
 
-    private fun fsDocumentEntries(): List<Entry> =
-        LocalFiles.scanDocuments(showHidden, FileScanRules.MAX_DEPTH, FileScanRules.MAX_FILES)
-            .map { entryOfLocal(it) }
+    private fun fsDocumentEntries(): Capped {
+        val items = LocalFiles.scanDocuments(showHidden, FileScanRules.MAX_DEPTH, FileScanRules.MAX_FILES)
+        return Capped(
+            items.map { entryOfLocal(it) },
+            if (items.size >= FileScanRules.MAX_FILES) FileScanRules.MAX_FILES else 0
+        )
+    }
 
-    private fun fsRecentEntries(): List<Entry> {
+    private fun fsRecentEntries(): Capped {
         val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
-        val local = runCatching {
+        val localItems = runCatching {
             LocalFiles.scanRecent(showHidden, cutoff, FileScanRules.MAX_FILES, 3)
-        }.getOrNull().orEmpty().map { entryOfLocal(it) }
-        val media = runCatching { mediaStoreEntries("recent") }.getOrNull().orEmpty()
+        }.getOrNull().orEmpty()
+        val local = localItems.map { entryOfLocal(it) }
+        val media = runCatching { mediaStoreEntries("recent").entries }.getOrNull().orEmpty()
         val seen = HashSet<String>()
         val out = ArrayList<Entry>()
         for (entry in (media + local).sortedByDescending { it.modified }) {
             if (seen.add("${entry.name}|${entry.size}")) out.add(entry)
             if (out.size >= RECENT_LIMIT) break
         }
-        return out
+        val cappedAt = if (localItems.size >= FileScanRules.MAX_FILES) FileScanRules.MAX_FILES else 0
+        return Capped(out, cappedAt)
     }
 
     private fun sortEntries(list: List<Entry>): List<Entry> {
@@ -843,7 +908,7 @@ class FilesActivity : AppCompatActivity() {
         return BitmapFactory.decodeFile(file.absolutePath, opts)
     }
 
-    private fun mediaStoreEntries(cat: String): List<Entry> {
+    private fun mediaStoreEntries(cat: String): Capped {
         val collection: Uri
         var selection: String? = null
         var args: Array<String>? = null
@@ -903,7 +968,7 @@ class FilesActivity : AppCompatActivity() {
             } else {
                 dataCol
             }
-            while (cursor.moveToNext() && out.size < 1000) {
+            while (cursor.moveToNext() && out.size < MEDIASTORE_LIMIT) {
                 val name = cursor.getString(nameCol) ?: continue
                 if (!showHidden && FileNames.isHiddenName(name)) continue
                 val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
@@ -934,15 +999,20 @@ class FilesActivity : AppCompatActivity() {
                 )
             }
         }
-        return out
+        return Capped(out, if (out.size >= MEDIASTORE_LIMIT) MEDIASTORE_LIMIT else 0)
     }
 
-    private fun recursiveSearchEntries(): List<Entry> {
-        val dir = currentDir() ?: return emptyList()
+    private fun recursiveSearchEntries(): Capped {
+        val dir = currentDir() ?: return Capped(emptyList())
         val out = mutableListOf<Entry>()
+        var capped = false
         fun walk(doc: DocumentFile, path: String, depth: Int) {
-            if (depth > 12 || out.size >= 1000) return
+            if (depth > 12 || out.size >= RECURSIVE_SEARCH_LIMIT) return
             for (child in doc.listFiles()) {
+                if (out.size >= RECURSIVE_SEARCH_LIMIT) {
+                    capped = true
+                    return
+                }
                 val name = child.name ?: continue
                 if (!showHidden && FileNames.isHiddenName(name)) continue
                 val childPath = if (path.isEmpty()) name else "$path/$name"
@@ -957,14 +1027,19 @@ class FilesActivity : AppCompatActivity() {
             }
         }
         walk(dir, "", 0)
-        return out
+        if (out.size >= RECURSIVE_SEARCH_LIMIT) capped = true
+        return Capped(out, if (capped) RECURSIVE_SEARCH_LIMIT else 0)
     }
 
-    /** Lists every item in the open archive (ZIP / tar / tar.gz / gz). */
+    /** Lists every item in the open archive (ZIP / tar / tar.gz / gz), cached per file version. */
     private fun archiveItems(source: Entry): List<ArchiveItemInfo> {
+        val key = ArchiveIndexCache.key(source.uri.toString(), source.size, source.modified)
+        archiveCache.get(key)?.let { return it }
         val out = mutableListOf<ArchiveItemInfo>()
         iterateArchive(source) { info, _ -> out += info }
-        return out
+        val snapshot = out.toList()
+        archiveCache.put(key, snapshot)
+        return snapshot
     }
 
     private fun zipEntries(): List<Entry> {
@@ -1012,10 +1087,15 @@ class FilesActivity : AppCompatActivity() {
             }
         }
         visible = if (groupByDate && !gridView) withDateHeaders(list) else list
-        binding.txtFilesCount.text = getString(
-            R.string.files_item_count,
-            visible.count { it.header == null }
-        )
+        binding.txtFilesCount.text = when {
+            mode == Mode.TRASH -> TrashPolicy.summary(
+                entries.mapNotNull { e ->
+                    e.trashId?.let { id -> TrashMeta(id, e.size, e.modified) }
+                }
+            )
+            listCapAt > 0 -> getString(R.string.files_list_capped, listCapAt)
+            else -> getString(R.string.files_item_count, visible.count { it.header == null })
+        }
         val emptyState = when {
             mode == Mode.TRASH -> R.string.files_trash_empty to R.drawable.ic_empty_trash
             mode == Mode.FAVORITES -> R.string.files_favorites_empty to R.drawable.ic_empty_star
@@ -2000,18 +2080,25 @@ class FilesActivity : AppCompatActivity() {
             "document" -> {
                 if (FileNames.extensionOf(entry.name) in setOf("txt", "md", "csv", "log", "json", "xml")) {
                     lifecycleScope.launch {
-                        val text = withContext(Dispatchers.IO) {
+                        val decoded = withContext(Dispatchers.IO) {
                             runCatching {
                                 openEntryInput(entry)?.use { input ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    val read = input.read(buffer)
-                                    if (read <= 0) "" else String(buffer, 0, read, Charsets.UTF_8)
-                                } ?: ""
-                            }.getOrDefault("")
+                                    val head = TextPreviewDecoder.readHead(input)
+                                    TextPreviewDecoder.decode(head.bytes, head.truncated)
+                                }
+                            }.getOrNull()
+                        }
+                        val text = decoded?.text.orEmpty().ifEmpty {
+                            getString(R.string.files_preview_empty)
+                        }
+                        val message = if (decoded?.truncated == true) {
+                            text + "\n\n" + getString(R.string.files_preview_truncated)
+                        } else {
+                            text
                         }
                         MaterialAlertDialogBuilder(this@FilesActivity)
                             .setTitle(entry.name)
-                            .setMessage(text.ifEmpty { getString(R.string.files_preview_empty) })
+                            .setMessage(message)
                             .setPositiveButton(R.string.help_close, null)
                             .show()
                     }
@@ -3243,6 +3330,29 @@ class FilesActivity : AppCompatActivity() {
     private fun trashDir(): File =
         File(getExternalFilesDir(null) ?: filesDir, "trash").apply { mkdirs() }
 
+    /**
+     * Deletes trash items whose deletion time is older than [TrashPolicy.RETENTION_DAYS] days.
+     * Runs on the IO loader thread. An item whose file cannot be removed keeps its metadata so
+     * it stays listed and reachable instead of becoming an orphan.
+     */
+    private fun purgeExpiredTrash() {
+        val now = System.currentTimeMillis()
+        val array = jsonList(KEY_TRASH)
+        val metas = ArrayList<TrashMeta>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            metas += TrashMeta(
+                id = id,
+                size = obj.optLong("size"),
+                deletedAtMs = FileMetadataFormat.normalizeEpoch(obj.optLong("deletedAt"))
+            )
+        }
+        for (id in TrashPolicy.expiredIds(metas, now)) {
+            runCatching { deleteTrashItem(id) }
+        }
+    }
+
     private fun trashEntries(): List<Entry> {
         val array = jsonList(KEY_TRASH)
         return (0 until array.length()).mapNotNull { i ->
@@ -3601,6 +3711,9 @@ class FilesActivity : AppCompatActivity() {
         private const val MAX_ZIP_TOTAL_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB
         private const val RECENT_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
         private const val RECENT_LIMIT = 300
+        private const val MEDIASTORE_LIMIT = 1000
+        private const val RECURSIVE_SEARCH_LIMIT = 1000
+        private const val SEARCH_DEBOUNCE_MS = 250L
         private const val PREFS = "waveshare_files"
         private const val KEY_ROOT = "files_root_uri"
         private const val KEY_SORT_KEY = "files_sort_key"

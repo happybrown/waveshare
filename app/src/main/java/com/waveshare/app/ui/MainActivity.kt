@@ -52,6 +52,7 @@ import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.service.PendingPairPrompt
 import com.waveshare.app.service.TransferForegroundService
 import com.waveshare.app.storage.StorageAdapter
+import com.waveshare.app.storage.TransferHistoryFormat
 import com.waveshare.app.storage.TransferHistoryStore
 import com.waveshare.app.storage.TransferRecord
 import com.waveshare.app.transfer.FileItemMeta
@@ -68,6 +69,7 @@ import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.NetworkUtils
 import com.waveshare.app.util.StorageBreakdown
+import com.waveshare.app.util.TransferStatusFormat
 import java.io.File
 import java.io.InputStream
 import java.lang.ref.WeakReference
@@ -826,14 +828,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateTransferProgressUi(p: com.waveshare.app.transfer.TransferProgress) {
         transferActive = p.active
-        val mbps = p.speedBytesPerSec / (1024f * 1024f)
-        val pct = if (p.totalBytes > 0) {
-            ((p.transferredBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
-        } else 0
+        val pct = TransferStatusFormat.percent(p.transferredBytes, p.totalBytes)
         binding.progressTransfer.visibility = if (p.active) View.VISIBLE else View.GONE
         binding.progressTransfer.progress = pct
         binding.txtScanStatus.text = if (p.active) {
-            "${p.statusText} · $pct% (${String.format(Locale.US, "%.1f", mbps)} MB/s)"
+            // Speed plus remaining time (ETA); units follow formatSize instead of a fixed MB/s.
+            TransferStatusFormat.progressLine(
+                p.statusText, p.transferredBytes, p.totalBytes, p.speedBytesPerSec
+            )
         } else {
             p.statusText
         }
@@ -991,6 +993,8 @@ class MainActivity : AppCompatActivity() {
             var labelName = if (uris.size == 1) "공유 파일 1개" else "공유 파일 ${uris.size}개"
             var totalBytes = 0L
             var recorded = false
+            // Last status line sendFiles published; on ok=false it says why (rejected, verify…).
+            var finalStatus: String? = null
             try {
                 val items = uris.map { uri ->
                     val (name, reportedSize) = queryDisplayNameAndSize(uri)
@@ -1040,6 +1044,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     },
                     onProgress = { p ->
+                        if (!p.active) finalStatus = p.statusText
                         launch(Dispatchers.Main) { updateTransferProgressUi(p) }
                     }
                 )
@@ -1050,7 +1055,8 @@ class MainActivity : AppCompatActivity() {
                         bytes = totalBytes,
                         peerName = peer.displayName,
                         timestampMs = System.currentTimeMillis(),
-                        success = ok
+                        success = ok,
+                        detail = if (ok) null else finalStatus
                     )
                 )
                 recorded = true
@@ -1078,7 +1084,8 @@ class MainActivity : AppCompatActivity() {
                                 bytes = totalBytes,
                                 peerName = peer.displayName,
                                 timestampMs = System.currentTimeMillis(),
-                                success = false
+                                success = false,
+                                detail = e.message ?: "알 수 없는 오류"
                             )
                         )
                     }
@@ -1203,12 +1210,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
-        binding.txtHistory.text = records.take(8).joinToString("\n") { r ->
-            val icon = if (r.direction == "SEND") "↑" else "↓"
-            val status = if (r.success) "" else " (실패)"
-            val sizeKb = r.bytes / 1024L
-            val time = fmt.format(Date(r.timestampMs))
-            "$icon ${r.fileName} · ${sizeKb}KB$status · $time"
+        binding.txtHistory.text = records.take(HISTORY_ROWS).joinToString("\n") { r ->
+            TransferHistoryFormat.line(r, fmt.format(Date(r.timestampMs)))
         }
     }
 
@@ -1347,6 +1350,9 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PENDING_URIS = "state_pending_uris"
         private const val STATE_SHARE_HANDLED = "state_share_handled"
         private const val TAG = "WaveShareMain"
+
+        /** How many recent transfers the home card lists (was 8). */
+        private const val HISTORY_ROWS = 20
 
         /** Sender SAS confirm wait; the receiver allows the same window for PAIR_REQ. */
         private const val SEND_SAS_CONFIRM_TIMEOUT_MS = 60_000L

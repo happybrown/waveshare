@@ -257,7 +257,7 @@ class TransferForegroundService : Service() {
                 }
                 !committedToSaf && treeUri != null
             },
-            onFileCommitted = { file, fellBack ->
+            onFileCommitted = { file, fellBack, peerName ->
                 val notice = if (fellBack) {
                     "선택한 폴더에 저장하지 못해 Download/WaveShare에 저장 완료: ${file.name}"
                 } else {
@@ -270,7 +270,9 @@ class TransferForegroundService : Service() {
                             direction = "RECV",
                             fileName = file.name,
                             bytes = file.length(),
-                            peerName = "LAN",
+                            // The name the sender sent in the handshake (cleaned/capped);
+                            // "LAN" used to be hard-coded here.
+                            peerName = peerName.ifBlank { "주변 기기" },
                             timestampMs = System.currentTimeMillis(),
                             success = true
                         )

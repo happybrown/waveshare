@@ -10,7 +10,9 @@ data class TransferRecord(
     val bytes: Long,
     val peerName: String,
     val timestampMs: Long,
-    val success: Boolean
+    val success: Boolean,
+    /** Why a failed transfer failed (rejection, verification failure, dropped link...). */
+    val detail: String? = null
 )
 
 /**
@@ -29,6 +31,8 @@ object TransferHistoryCodec {
                 put("peer", r.peerName)
                 put("ts", r.timestampMs)
                 put("ok", r.success)
+                val detail = r.detail?.trim().orEmpty()
+                if (detail.isNotEmpty()) put("detail", detail.take(120))
             })
         }
         return arr.toString()
@@ -48,7 +52,10 @@ object TransferHistoryCodec {
                             bytes = o.optLong("bytes", 0L),
                             peerName = o.optString("peer", ""),
                             timestampMs = o.optLong("ts", 0L),
-                            success = o.optBoolean("ok", true)
+                            success = o.optBoolean("ok", true),
+                            detail = if (o.has("detail") && !o.isNull("detail")) {
+                                o.optString("detail").takeIf { it.isNotEmpty() }
+                            } else null
                         )
                     )
                 }
