@@ -128,5 +128,8 @@ class CoreProtocolTest {
         assertEquals("file.mp3apk", FrameCodec.sanitizeFileName("file.mp3\u2060apk"))
         // A name of nothing but dots falls back instead of returning an empty/hidden name.
         assertTrue(FrameCodec.sanitizeFileName("...").startsWith("file_"))
+        // Leading dots and spaces go together: no stray leading space left behind.
+        assertEquals("foo.txt", FrameCodec.sanitizeFileName(".. foo.txt"))
+        assertEquals("foo.txt", FrameCodec.sanitizeFileName(". . foo.txt"))
     }
 }

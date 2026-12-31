@@ -48,6 +48,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -111,6 +112,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -158,6 +160,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -316,8 +319,8 @@ class TransferLoopbackTest {
             receiverNameProvider = { "Tab A6" },
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
-            onCommitFile = { _, _, _ -> },
-            onFileCommitted = {},
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
             onProgress = {}
         )
         val exec = Executors.newSingleThreadExecutor()
@@ -347,8 +350,8 @@ class TransferLoopbackTest {
             receiverNameProvider = { "Tab A6" },
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
-            onCommitFile = { _, _, _ -> },
-            onFileCommitted = {},
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
             onProgress = {},
             onError = { error.set(it) }
         )
@@ -396,6 +399,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -411,6 +415,49 @@ class TransferLoopbackTest {
         assertTrue(sentOk)
         assertTrue(recvFuture.get())
         assertArrayEquals(payload, committed.get()!!.readBytes())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun commitFallbackIsReportedForThatFile() {
+        val tempDir = Files.createTempDirectory("waveshare-fallback-").toFile()
+        val payload = ByteArray(10_000) { i -> ((i * 17) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "fallback.bin", size = payload.size.toLong(), sha256 = sha)
+
+        // The commit reports a fallback for this file; the completion callback must
+        // receive that same per-file flag, not a service-wide one another receive set.
+        val committedFellBack = AtomicReference<Boolean?>(null)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        assertTrue(staged.renameTo(File(tempDir, safeName)))
+                        true
+                    },
+                    onFileCommitted = { _, fellBack -> committedFellBack.set(fellBack) }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get())
+        assertEquals(true, committedFellBack.get())
         exec.shutdownNow()
         tempDir.deleteRecursively()
     }

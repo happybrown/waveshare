@@ -1,6 +1,8 @@
 package com.waveshare.app
 
 import com.waveshare.app.transfer.PairPromptGate
+import com.waveshare.app.transfer.PairPromptTiming
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,5 +37,22 @@ class PairPromptGateTest {
         assertTrue("accepted sender may prompt again right away", gate.tryEnter("192.168.0.3", nowMs = 11_000))
         gate.exit("192.168.0.3", accepted = true, nowMs = 12_000)
         assertTrue(gate.tryEnter("192.168.0.2", nowMs = 35_000))
+    }
+
+    @Test
+    fun promptTimerRunsFromHeadPromotionWithinTotalCap() {
+        // Shown immediately: the full 60s decision window.
+        assertEquals(60_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 0))
+        // Queued 30s behind another prompt: still a full minute once shown, because the
+        // 70s total cap (sender gives up at 75s) has room. The old arrival-based timer
+        // would have left only 30s here.
+        assertEquals(60_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 30_000))
+        // Queued 65s: only the remainder of the total cap is left, so the reply still
+        // reaches the sender before its 75s wait ends.
+        assertEquals(5_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 65_000))
+        // Never promoted within the cap: no wait left, auto-reject.
+        assertEquals(0L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 70_000))
+        assertEquals(40_000L, PairPromptTiming.queueWaitMs(arrivedAtMs = 0, nowMs = 30_000))
+        assertEquals(0L, PairPromptTiming.queueWaitMs(arrivedAtMs = 0, nowMs = 80_000))
     }
 }

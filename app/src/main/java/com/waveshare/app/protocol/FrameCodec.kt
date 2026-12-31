@@ -106,7 +106,7 @@ object FrameCodec {
             )
             .replace(Regex("[:*?\"<>|]"), "_")
             .trim()
-        val cleaned = base.trimStart('.').trimEnd('.', ' ')
+        val cleaned = base.trimStart('.', ' ').trimEnd('.', ' ')
         if (cleaned.isEmpty()) {
             return "file_${System.currentTimeMillis()}"
         }

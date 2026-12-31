@@ -389,14 +389,17 @@ object TransferProtocol {
         receiverName: String,
         stagingDir: File,
         onPairRequest: (IncomingPairRequest) -> Boolean,
-        onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit = { staged, safeName, _ ->
+        // Returns true when the commit fell back from the user's chosen folder, so the
+        // completion notice can say so for this file (not whichever file finishes next).
+        onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Boolean = { staged, safeName, _ ->
             val finalFile = uniqueFile(stagingDir, safeName)
             if (!staged.renameTo(finalFile)) {
                 staged.copyTo(finalFile, overwrite = true)
                 staged.delete()
             }
+            false
         },
-        onFileCommitted: (File) -> Unit = {},
+        onFileCommitted: (file: File, fellBack: Boolean) -> Unit = { _, _ -> },
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
         if (!stagingDir.exists()) stagingDir.mkdirs()
@@ -568,9 +571,9 @@ object TransferProtocol {
                     val actualSha = FileInputStream(partFile).use { computeSha256(it) }
                     val ok = actualSha.equals(expectedSha, ignoreCase = true)
                     if (ok) {
-                        onCommitFile(partFile, safeName, expectedMeta.mimeType)
+                        val fellBack = onCommitFile(partFile, safeName, expectedMeta.mimeType)
                         runCatching { partMetaFile(partFile).delete() }
-                        onFileCommitted(partFile)
+                        onFileCommitted(partFile, fellBack)
                     } else {
                         cleanupPartAndMeta(partFile)
                     }
@@ -611,8 +614,8 @@ class TransferServer(
     private val receiverNameProvider: () -> String,
     private val stagingDirProvider: () -> File,
     private val onPairRequest: (IncomingPairRequest) -> Boolean,
-    private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit,
-    private val onFileCommitted: (File) -> Unit,
+    private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Boolean,
+    private val onFileCommitted: (file: File, fellBack: Boolean) -> Unit,
     private val onProgress: (TransferProgress) -> Unit,
     private val maxConcurrent: Int = 4,
     /** Bind/accept failures the user should hear about (e.g. the port is already taken). */
