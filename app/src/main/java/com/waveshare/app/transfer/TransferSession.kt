@@ -460,7 +460,7 @@ object TransferProtocol {
             }
             false
         },
-        onFileCommitted: (file: File, fellBack: Boolean) -> Unit = { _, _ -> },
+        onFileCommitted: (file: File, fellBack: Boolean, peerName: String) -> Unit = { _, _, _ -> },
         onProgress: (TransferProgress) -> Unit = {},
         /** How many newly received bytes between `.part.meta` writes (tests use a tiny value). */
         partMetaIntervalBytes: Long = PART_META_INTERVAL_BYTES
@@ -524,13 +524,13 @@ object TransferProtocol {
                     )
                 }
 
+                // Peer-controlled text shown in a dialog/notification: one line, capped.
+                val rawSenderName = reqJson.optString("name", "")
+                    .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
+                    .trim()
+                    .take(48)
                 val incoming = IncomingPairRequest(
-                    // Peer-controlled text shown in a dialog/notification: one line, capped.
-                    senderName = reqJson.optString("name", "Android")
-                        .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
-                        .trim()
-                        .take(48)
-                        .ifEmpty { "Android" },
+                    senderName = rawSenderName.ifEmpty { "Android" },
                     sasCode = sas,
                     files = approvedFiles,
                     totalBytes = computedTotal,
@@ -710,7 +710,7 @@ object TransferProtocol {
                         throw e
                     }
                     runCatching { partMetaFile(partFile).delete() }
-                    onFileCommitted(partFile, fellBack)
+                    onFileCommitted(partFile, fellBack, rawSenderName)
                     writeEncrypted(
                         out,
                         cipher,
@@ -747,7 +747,7 @@ class TransferServer(
     private val stagingDirProvider: () -> File,
     private val onPairRequest: (IncomingPairRequest) -> Boolean,
     private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Boolean,
-    private val onFileCommitted: (file: File, fellBack: Boolean) -> Unit,
+    private val onFileCommitted: (file: File, fellBack: Boolean, peerName: String) -> Unit,
     private val onProgress: (TransferProgress) -> Unit,
     private val maxConcurrent: Int = 4,
     /** Bind/accept failures the user should hear about (e.g. the port is already taken). */

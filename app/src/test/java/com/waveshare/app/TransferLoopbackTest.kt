@@ -326,7 +326,7 @@ class TransferLoopbackTest {
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
             onCommitFile = { _, _, _ -> false },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = {}
         )
         val exec = Executors.newSingleThreadExecutor()
@@ -357,7 +357,7 @@ class TransferLoopbackTest {
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
             onCommitFile = { _, _, _ -> false },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = {},
             onError = { error.set(it) }
         )
@@ -449,7 +449,7 @@ class TransferLoopbackTest {
                         assertTrue(staged.renameTo(File(tempDir, safeName)))
                         true
                     },
-                    onFileCommitted = { _, fellBack -> committedFellBack.set(fellBack) }
+                    onFileCommitted = { _, fellBack, _ -> committedFellBack.set(fellBack) }
                 )
             }
         }
@@ -553,7 +553,7 @@ class TransferLoopbackTest {
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
             onCommitFile = { _, _, _ -> throw IllegalStateException("commit boom") },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = { p -> events.add(p) },
             onError = { e -> bindError.set(e) },
             onSessionError = { e -> sessionErrors.add(e) }
@@ -600,7 +600,7 @@ class TransferLoopbackTest {
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
             onCommitFile = { _, _, _ -> false },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = { p -> events.add(p) },
             onSessionError = { e -> sessionErrors.add(e) }
         )
@@ -731,7 +731,7 @@ class TransferLoopbackTest {
             stagingDirProvider = { tempDir },
             onPairRequest = { true },
             onCommitFile = { _, _, _ -> false },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = { p -> events.add(p) },
             onError = { e -> bindError.set(e) },
             onSessionError = { e -> sessionErrors.add(e) }
@@ -792,7 +792,7 @@ class TransferLoopbackTest {
                 assertTrue(staged.renameTo(File(tempDir, safeName)))
                 false
             },
-            onFileCommitted = { _, _ -> },
+            onFileCommitted = { _, _, _ -> },
             onProgress = { p -> events.add(p to (serverHolder[0]?.activeSessionCount ?: -1)) },
             maxConcurrent = 2
         )
@@ -838,6 +838,52 @@ class TransferLoopbackTest {
         server.stop()
         loop.get()
         exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun commitCallbackReportsSenderNameFromHandshake() {
+        val tempDir = Files.createTempDirectory("waveshare-peer-").toFile()
+        val payload = "안녕".toByteArray(Charsets.UTF_8)
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "note.txt", size = payload.size.toLong(), sha256 = sha)
+        val committedPeer = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                val client = ss.accept()
+                TransferProtocol.handleIncomingConnection(
+                    socket = client,
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        false
+                    },
+                    onFileCommitted = { _, _, peerName ->
+                        committedPeer.set(peerName)
+                        latch.countDown()
+                    }
+                )
+            }
+        }
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "연아 태블릿",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+        val recvOk = recvFuture.get()
+        exec.shutdownNow()
+        assertTrue(sentOk)
+        assertTrue(recvOk)
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertEquals("연아 태블릿", committedPeer.get())
         tempDir.deleteRecursively()
     }
 }

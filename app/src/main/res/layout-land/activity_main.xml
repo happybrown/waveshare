@@ -788,7 +788,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:ellipsize="middle"
-                                android:maxLines="1"
+                                android:singleLine="true"
                                 android:text="@string/main_save_path_default"
                                 android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
 

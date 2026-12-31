@@ -100,6 +100,8 @@
     <string name="files_paste">붙여넣기</string>
     <string name="files_empty">이 폴더는 비어 있어요\n파일을 옮기거나 새 폴더를 만들어 보세요</string>
     <string name="files_preview_empty">내용이 비어 있어요</string>
+    <string name="files_preview_truncated">앞부분 64KB만 표시하고 있어요</string>
+    <string name="files_list_capped">앞부분 %1$d개만 표시하고 있어요 · 검색으로 더 찾아 보세요</string>
     <string name="files_item_count">항목 %1$d개</string>
     <string name="files_date_today">오늘</string>
     <string name="files_date_yesterday">어제</string>
