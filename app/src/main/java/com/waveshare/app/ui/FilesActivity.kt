@@ -2170,11 +2170,29 @@ class FilesActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * Renames a MediaStore / other non-document content:// row through the ContentResolver.
+     * DocumentsProvider documents use DocumentsContract.renameDocument instead.
+     */
+    private fun renameContentRow(uri: Uri, newName: String): Boolean = runCatching {
+        val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+        contentResolver.update(uri, values, null, null) > 0
+    }.getOrDefault(false)
+
     private fun renameEntry(entry: Entry, newName: String): Boolean = runCatching {
         val local = fileOf(entry)
         if (local != null) {
             val target = File(local.parentFile, newName)
-            if (target.exists()) false else local.renameTo(target)
+            if (target.exists()) {
+                false
+            } else {
+                // MediaStore rows carry a DATA path too: when the raw rename is refused (Android
+                // 11+ scoped storage without all-files access) fall back to the ContentResolver.
+                local.renameTo(target) ||
+                    (entry.uri.scheme == "content" &&
+                        !SafUriRules.isDocumentUri(entry.uri.toString()) &&
+                        renameContentRow(entry.uri, newName))
+            }
         } else if (SafUriRules.isDocumentUri(entry.uri.toString())) {
             val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
             renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
@@ -2182,8 +2200,7 @@ class FilesActivity : AppCompatActivity() {
             // MediaStore / other non-document content:// rows are not DocumentsProvider
             // documents: DocumentsContract.renameDocument cannot rename them, so update the
             // row's display name through the ContentResolver instead.
-            val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
-            contentResolver.update(entry.uri, values, null, null) > 0
+            renameContentRow(entry.uri, newName)
         }
     }.getOrDefault(false)
 
@@ -2207,6 +2224,12 @@ class FilesActivity : AppCompatActivity() {
                     runCatching { contentResolver.delete(entry.uri, null, null) }
                 }
                 return null
+            }
+            // Raw delete refused (Android 11+ scoped storage without all-files access): for a
+            // MediaStore row let the ContentResolver delete the item instead.
+            if (entry.uri.scheme == "content" && !SafUriRules.isDocumentUri(entry.uri.toString())) {
+                val removed = runCatching { contentResolver.delete(entry.uri, null, null) }.getOrDefault(0)
+                if (removed > 0) return null
             }
             return if (!target.canWrite() && target.parentFile?.canWrite() == false) {
                 "쓰기 권한이 없어요. 설정에서 '모든 파일 접근' 권한을 확인해 주세요."
