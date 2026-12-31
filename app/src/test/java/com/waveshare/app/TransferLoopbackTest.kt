@@ -821,14 +821,18 @@ class TransferLoopbackTest {
 
         assertTrue(sendA.get(10, TimeUnit.SECONDS))
         assertTrue(sendB.get(10, TimeUnit.SECONDS))
-        waitFor("both sessions finished") { server.activeSessionCount == 0 && events.count { !it.first.active } >= 2 }
+        waitFor("both sessions finished") { server.activeSessionCount == 0 && events.any { !it.first.active } }
 
-        // Each session emitted its own "수신 완료" terminal event. When the first one arrived the
-        // other session was still active (count > 1), which is exactly what the service uses to
-        // avoid clearing the live progress / stopping the service under the running session.
+        // Only the LAST session's terminal event is delivered — and only after the counter
+        // reached 0. The earlier session's "수신 완료" is held back while the other session is
+        // still active, so the service never clears live progress or stops under it.
         val terminal = events.filter { !it.first.active }
-        assertTrue("terminal events: ${terminal.size}", terminal.count { it.first.statusText.contains("수신 완료") } == 2)
-        assertTrue("no terminal event saw another active session", terminal.any { it.second > 1 })
+        assertEquals("terminal events: $terminal", 1, terminal.size)
+        assertTrue(terminal[0].first.statusText, terminal[0].first.statusText.contains("수신 완료"))
+        assertEquals(0, terminal[0].second)
+        // Both sessions ended on their own terms: both files are committed.
+        assertTrue(File(tempDir, "first.bin").exists())
+        assertTrue(File(tempDir, "second.bin").exists())
         assertEquals(0, server.activeSessionCount)
 
         server.stop()

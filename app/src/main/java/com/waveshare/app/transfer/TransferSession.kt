@@ -837,13 +837,15 @@ class TransferServer(
 
     /**
      * One accepted connection on a pool thread. Whatever happens (success, rejection, network
-     * drop, commit failure), the active-session count goes down and — only when this was the
-     * last running session and no final progress event was sent — a terminal inactive
-     * progress event is emitted, so the notification/UI never stay stuck on "수신 중".
+     * drop, commit failure), the active-session count goes down. A terminal (inactive)
+     * progress event is delivered only when this was the LAST running session: while another
+     * session is still active, the live progress belongs to it (it emits its own terminal
+     * event when it ends), and when a session dies with an exception without any final event
+     * a failure event is synthesized so the notification/UI never stay stuck on "수신 중".
      */
     private fun handleClient(client: Socket) {
         var failure: Throwable? = null
-        var terminalReported = false
+        var terminal: TransferProgress? = null
         try {
             TransferProtocol.handleIncomingConnection(
                 socket = client,
@@ -853,8 +855,13 @@ class TransferServer(
                 onCommitFile = onCommitFile,
                 onFileCommitted = onFileCommitted,
                 onProgress = { progress ->
-                    if (!progress.active) terminalReported = true
-                    onProgress(progress)
+                    if (progress.active) {
+                        onProgress(progress)
+                    } else {
+                        // Hold it until the counter is decremented: the service must see a
+                        // terminal event only once the LAST session has finished.
+                        terminal = progress
+                    }
                 }
             )
         } catch (e: Exception) {
@@ -870,13 +877,16 @@ class TransferServer(
             clients.remove(client)
             slots.release()
             val remaining = activeSessions.decrementAndGet()
-            if (remaining <= 0 && failure != null && !terminalReported && running) {
-                onProgress(
+            if (remaining <= 0 && running) {
+                val last = terminal ?: if (failure != null) {
                     TransferProgress(
                         false, "RECV", "", 0, 0, 0,
                         "수신을 마치지 못했어요 · 연결이 끊어졌거나 저장하지 못했어요"
                     )
-                )
+                } else {
+                    null // clean rejection/timeout: nothing was ever active for this session
+                }
+                if (last != null) onProgress(last)
             }
         }
     }
