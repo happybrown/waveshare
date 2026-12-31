@@ -61,6 +61,9 @@ import com.waveshare.app.util.CompressLevel
 import com.waveshare.app.util.TarReader
 import com.waveshare.app.util.ConflictPolicy
 import com.waveshare.app.util.FileEntryInfo
+import com.waveshare.app.util.FilesBackAction
+import com.waveshare.app.util.FilesBackLocation
+import com.waveshare.app.util.FilesBackPolicy
 import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.FileScanRules
@@ -133,6 +136,14 @@ class FilesActivity : AppCompatActivity() {
     private val stack = ArrayDeque<Uri>()
     private var mode = Mode.HOME
     private var category = ""
+    /**
+     * How the caller opened this activity: Mode.CATEGORY (with [entryCategory]) for a home
+     * category tile, Mode.FAVORITES / Mode.TRASH for the quick-access tiles, null when opened
+     * from the in-app "파일" page (plain Intent). Back at that entry screen's top level
+     * returns straight to the caller instead of the files page.
+     */
+    private var entryMode: Mode? = null
+    private var entryCategory = ""
     private var entries: List<Entry> = emptyList()
     private var visible: List<Entry> = emptyList()
     private val selected = LinkedHashSet<Uri>()
@@ -286,6 +297,12 @@ class FilesActivity : AppCompatActivity() {
         mode = savedInstanceState?.getString(STATE_MODE)
             ?.let { runCatching { Mode.valueOf(it) }.getOrNull() } ?: Mode.HOME
         category = savedInstanceState?.getString(STATE_CATEGORY, "") ?: ""
+        // The entry point survives rotation too, so back still returns to the home screen.
+        if (savedInstanceState != null) {
+            entryMode = savedInstanceState.getString(STATE_ENTRY_MODE)
+                ?.let { runCatching { Mode.valueOf(it) }.getOrNull() }
+            entryCategory = savedInstanceState.getString(STATE_ENTRY_CATEGORY, "") ?: ""
+        }
         // ZIP contents and the copy/cut clipboard survive rotation too: without them a rotated
         // ZIP view came back empty (and back went HOME) and the paste button disappeared.
         zipSource = savedInstanceState?.getString(STATE_ZIP_SOURCE)?.let { raw ->
@@ -301,7 +318,7 @@ class FilesActivity : AppCompatActivity() {
         clipboardCut = savedInstanceState?.getBoolean(STATE_CLIPBOARD_CUT, false) ?: false
         binding.editFilesSearch.setText(query)
 
-        binding.btnFilesBack.setOnClickListener { goBack() }
+        binding.btnFilesBack.setOnClickListener { handleBack() }
         binding.btnSortKey.setOnClickListener { showSortKeyDialog() }
         binding.btnSortDirection.setOnClickListener { toggleSortDirection() }
         binding.btnPaste.setOnClickListener { promptConflictPolicy { paste(it) } }
@@ -370,6 +387,15 @@ class FilesActivity : AppCompatActivity() {
         applyViewMode()
         val extraCategory = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_CATEGORY) else null
         val extraMode = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_MODE) else null
+        if (savedInstanceState == null) {
+            entryMode = when {
+                extraCategory != null -> Mode.CATEGORY
+                extraMode == MODE_FAVORITES -> Mode.FAVORITES
+                extraMode == MODE_TRASH -> Mode.TRASH
+                else -> null
+            }
+            entryCategory = extraCategory.orEmpty()
+        }
         when {
             extraCategory != null -> openCategory(extraCategory)
             extraMode == MODE_FAVORITES -> { mode = Mode.FAVORITES; refresh() }
@@ -386,6 +412,8 @@ class FilesActivity : AppCompatActivity() {
         outState.putString(STATE_QUERY, query)
         outState.putString(STATE_MODE, mode.name)
         outState.putString(STATE_CATEGORY, category)
+        entryMode?.let { outState.putString(STATE_ENTRY_MODE, it.name) }
+        outState.putString(STATE_ENTRY_CATEGORY, entryCategory)
         zipSource?.let { outState.putString(STATE_ZIP_SOURCE, stateEntryToJson(it).toString()) }
         outState.putString(STATE_ZIP_PREFIX, zipPrefix)
         if (clipboard.isNotEmpty()) {
@@ -472,25 +500,42 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    /** Returns true when handled internally. */
+    /** Toolbar back arrow behaves exactly like the system back button. */
+    private fun handleBack() {
+        if (selected.isNotEmpty()) {
+            clearSelection()
+        } else if (!goBack()) {
+            finish()
+        }
+    }
+
+    /** Returns true when handled internally; false means the activity should close. */
     private fun goBack(): Boolean {
-        return when {
-            mode == Mode.ZIP && zipPrefix.isNotEmpty() -> {
-                zipPrefix = zipPrefix.trimEnd('/').substringBeforeLast('/', "")
-                    .let { if (it.isEmpty()) "" else "$it/" }
+        val action = FilesBackPolicy.decide(
+            mode = FilesBackLocation.valueOf(mode.name),
+            category = category,
+            zipPrefix = zipPrefix,
+            stackSize = stack.size,
+            fsStackSize = fsStack.size,
+            entryMode = entryMode?.let { FilesBackLocation.valueOf(it.name) },
+            entryCategory = entryCategory
+        )
+        return when (action) {
+            FilesBackAction.GO_UP -> {
+                when {
+                    mode == Mode.ZIP && zipPrefix.isNotEmpty() -> {
+                        zipPrefix = zipPrefix.trimEnd('/').substringBeforeLast('/', "")
+                            .let { if (it.isEmpty()) "" else "$it/" }
+                    }
+                    mode == Mode.BROWSE && stack.size > 1 -> stack.removeLast()
+                    else -> if (fsStack.isNotEmpty()) fsStack.removeLast()
+                }
                 selected.clear(); refresh(); true
             }
-            mode == Mode.BROWSE && stack.size > 1 -> {
-                stack.removeLast(); selected.clear(); refresh(); true
-            }
-            mode == Mode.CATEGORY && fsStack.isNotEmpty() &&
-                !(category == "download" && fsStack.size == 1) -> {
-                fsStack.removeLast(); selected.clear(); refresh(); true
-            }
-            mode != Mode.HOME -> {
+            FilesBackAction.GO_FILES_HOME -> {
                 mode = Mode.HOME; selected.clear(); fsStack.clear(); refresh(); true
             }
-            else -> false
+            FilesBackAction.FINISH_TO_CALLER -> false
         }
     }
 
@@ -3733,6 +3778,8 @@ class FilesActivity : AppCompatActivity() {
         private const val STATE_QUERY = "state_query"
         private const val STATE_MODE = "state_mode"
         private const val STATE_CATEGORY = "state_category"
+        private const val STATE_ENTRY_MODE = "state_entry_mode"
+        private const val STATE_ENTRY_CATEGORY = "state_entry_category"
         private const val STATE_FS_STACK = "state_fs_stack"
         private const val STATE_ZIP_SOURCE = "state_zip_source"
         private const val STATE_ZIP_PREFIX = "state_zip_prefix"
