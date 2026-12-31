@@ -3,7 +3,6 @@ package com.waveshare.app.storage
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
 import android.os.StatFs
 import androidx.documentfile.provider.DocumentFile
 import com.waveshare.app.protocol.FrameCodec
@@ -25,13 +24,16 @@ class StorageAdapter(private val context: Context) {
     }
 
     /**
-     * Checks free bytes on internal/default storage before accepting large files.
+     * Checks free bytes on the volume that actually receives the data before accepting a
+     * transfer. Incoming bytes are staged as `.part` in app-private `filesDir` and, once
+     * verified, copied to the final destination (SAF folder / Download fallback), so the
+     * payload can briefly exist twice: the check asks for 2× the total plus a safety margin.
+     * (It used to measure the public Download directory instead of the staging volume.)
      */
-    fun hasEnoughInternalSpace(requiredBytes: Long, safetyMarginBytes: Long = 32L * 1024 * 1024): Boolean {
+    fun hasEnoughInternalSpace(requiredBytes: Long, safetyMarginBytes: Long = DEFAULT_SAFETY_MARGIN_BYTES): Boolean {
         return runCatching {
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val stat = StatFs(dir.absolutePath)
-            requiredBytes >= 0 && stat.availableBytes - safetyMarginBytes >= requiredBytes
+            val stat = StatFs(context.filesDir.absolutePath)
+            hasEnoughSpaceForReceive(stat.availableBytes, requiredBytes, safetyMarginBytes)
         }.getOrDefault(false)
     }
 
@@ -63,6 +65,29 @@ class StorageAdapter(private val context: Context) {
                 }
                 if (idx >= 999) null else "$stem ($idx)$ext"
             }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SAFETY_MARGIN_BYTES = 32L * 1024 * 1024
+
+        /**
+         * Free space needed to receive [totalBytes]: room for the staged `.part` plus the
+         * verified copy written to the destination at commit time (2×), plus the margin.
+         */
+        fun requiredSpaceForReceive(
+            totalBytes: Long,
+            safetyMarginBytes: Long = DEFAULT_SAFETY_MARGIN_BYTES
+        ): Long = if (totalBytes < 0L) Long.MAX_VALUE else totalBytes * 2 + safetyMarginBytes
+
+        /** Pure decision used by [hasEnoughInternalSpace]; unit-testable without a device. */
+        fun hasEnoughSpaceForReceive(
+            availableBytes: Long,
+            totalBytes: Long,
+            safetyMarginBytes: Long = DEFAULT_SAFETY_MARGIN_BYTES
+        ): Boolean {
+            if (totalBytes < 0L) return false
+            return availableBytes >= requiredSpaceForReceive(totalBytes, safetyMarginBytes)
         }
     }
 }

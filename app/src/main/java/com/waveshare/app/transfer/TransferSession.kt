@@ -20,8 +20,18 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Best-effort warning log. `android.util.Log` does not exist on a plain JVM (unit tests), so
+ * the call is guarded and tests never fail because of logging.
+ */
+internal fun transferLogWarn(tag: String, message: String, error: Throwable? = null) {
+    runCatching { android.util.Log.w(tag, message, error) }
+}
 
 data class FileItemMeta(
     val name: String,
@@ -63,6 +73,8 @@ object TransferProtocol {
     private const val MAX_FILE_COUNT = 1000
     private const val MAX_FILE_BYTES = 20L * 1024 * 1024 * 1024 // 20 GB safety cap
     internal const val MAX_CHUNK_BYTES = 1024 * 1024 // 1 MB (comfortably below 2 MB frame cap)
+    /** While receiving, persist `.part.meta` at least this often so a hard kill can still resume. */
+    internal const val PART_META_INTERVAL_BYTES = 16L * 1024 * 1024
     private const val TRANSFER_IO_TIMEOUT_MS = 30_000
     /** Sender's wait for PAIR_ACCEPT/REJECT; PairPromptTiming derives its cap from this. */
     internal const val PAIR_WAIT_TIMEOUT_MS = 75_000L // > 60s receiver prompt timeout
@@ -149,19 +161,47 @@ object TransferProtocol {
         }
     }
 
-    private fun isPartialPrefixValid(partFile: File, expectedSha256: String): Boolean {
+    /**
+     * Returns the prefix length of [partFile] that is safe to resume from, or null when the
+     * `.part.meta` sidecar is missing or stale.
+     *
+     * The sidecar is now written periodically while receiving ([PART_META_INTERVAL_BYTES]) so
+     * a hard process kill still leaves a usable prefix. Such a kill can leave extra bytes in
+     * the part file that were written after the last snapshot: they carry no verified prefix
+     * hash, so they are truncated away and the resume restarts at the snapshot point.
+     */
+    private fun validResumePrefixLen(partFile: File, expectedSha256: String): Long? {
         val metaFile = partMetaFile(partFile)
-        if (!metaFile.exists()) return false
-        return runCatching {
-            val json = JSONObject(metaFile.readText(Charsets.UTF_8))
-            val savedExpected = json.optString("expectedSha", "")
-            val savedLen = json.optLong("prefixLen", -1L)
-            val savedPrefixSha = json.optString("prefixSha", "")
-            if (!savedExpected.equals(expectedSha256, ignoreCase = true)) return false
-            if (savedLen != partFile.length() || savedLen <= 0L) return false
-            val actualPrefixSha = FileInputStream(partFile).use { computeSha256(it) }
-            actualPrefixSha.equals(savedPrefixSha, ignoreCase = true)
-        }.getOrDefault(false)
+        if (!metaFile.exists()) return null
+        val json = runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
+        val savedExpected = json.optString("expectedSha", "")
+        val savedLen = json.optLong("prefixLen", -1L)
+        val savedPrefixSha = json.optString("prefixSha", "")
+        if (!savedExpected.equals(expectedSha256, ignoreCase = true)) return null
+        if (savedLen <= 0L || savedLen > partFile.length()) return null
+        val actualPrefixSha = runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(partFile).use { fis ->
+                val buf = ByteArray(64 * 1024)
+                var remaining = savedLen
+                while (remaining > 0L) {
+                    val read = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                    remaining -= read
+                }
+                check(remaining == 0L) { "part file shorter than meta prefix" }
+            }
+            hex(digest.digest())
+        }.getOrNull() ?: return null
+        if (!actualPrefixSha.equals(savedPrefixSha, ignoreCase = true)) return null
+        if (partFile.length() > savedLen) {
+            val truncated = runCatching {
+                java.io.RandomAccessFile(partFile, "rw").use { it.setLength(savedLen) }
+            }.isSuccess
+            if (!truncated || partFile.length() != savedLen) return null
+        }
+        return savedLen
     }
 
     private fun cleanupPartAndMeta(partFile: File) {
@@ -171,6 +211,12 @@ object TransferProtocol {
 
     fun computeSha256(input: InputStream, bufferSize: Int = 64 * 1024): String =
         computeSha256AndSize(input, bufferSize).first
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    /** SHA-256 of everything fed so far, without disturbing the running digest (null if unsupported). */
+    private fun digestSnapshotHex(digest: MessageDigest): String? =
+        runCatching { hex((digest.clone() as MessageDigest).digest()) }.getOrNull()
 
     /**
      * Hash and byte count in one pass. Senders can use the counted size when
@@ -364,9 +410,17 @@ object TransferProtocol {
 
                     val (ackType, ackPayload) = readEncrypted(input, cipher)
                     require(ackType == FrameCodec.TYPE_FILE_ACK) { "Expected FILE_ACK" }
-                    val ok = JSONObject(String(ackPayload, Charsets.UTF_8)).optBoolean("ok", false)
+                    val ackJson = JSONObject(String(ackPayload, Charsets.UTF_8))
+                    val ok = ackJson.optBoolean("ok", false)
                     if (!ok) {
-                        onProgress(TransferProgress(false, "SEND", meta.name, totalSent, grandTotal, 0, "검증 실패: ${meta.name}"))
+                        // commit_failed: the receiver verified the bytes but could not save them
+                        // (storage full / SAF failure); anything else is a verification failure.
+                        val msg = if (ackJson.optString("reason", "") == REASON_COMMIT_FAILED) {
+                            "상대 기기에 저장하지 못했어요: ${meta.name}"
+                        } else {
+                            "검증 실패: ${meta.name}"
+                        }
+                        onProgress(TransferProgress(false, "SEND", meta.name, totalSent, grandTotal, 0, msg))
                         return false
                     }
                 }
@@ -378,12 +432,18 @@ object TransferProtocol {
         }
     }
 
+    internal const val REASON_COMMIT_FAILED = "commit_failed"
+    internal const val REASON_SHA_MISMATCH = "sha_mismatch"
+    internal const val TAG = "WaveShareTransfer"
+
     /**
      * Receiver side:
      * - Cross-checks FILE_META against approved PAIR_REQ
      * - Uses SHA-256-scoped `.part` files so same-name different-content files never mix
      * - Rejects chunks overflowing declared size
      * - Verifies SHA-256 before calling [onCommitFile] (which supports both File & SAF treeUri!)
+     * - Persists `.part.meta` periodically while receiving ([partMetaIntervalBytes]) so a
+     *   process kill mid-transfer still resumes from the verified prefix
      */
     fun handleIncomingConnection(
         socket: Socket,
@@ -401,7 +461,9 @@ object TransferProtocol {
             false
         },
         onFileCommitted: (file: File, fellBack: Boolean) -> Unit = { _, _ -> },
-        onProgress: (TransferProgress) -> Unit = {}
+        onProgress: (TransferProgress) -> Unit = {},
+        /** How many newly received bytes between `.part.meta` writes (tests use a tiny value). */
+        partMetaIntervalBytes: Long = PART_META_INTERVAL_BYTES
     ): Boolean {
         if (!stagingDir.exists()) stagingDir.mkdirs()
         socket.tcpNoDelay = true
@@ -509,8 +571,9 @@ object TransferProtocol {
                             }
                         }
                         partFile.exists() && partFile.length() in 1 until fileSize -> {
-                            if (isPartialPrefixValid(partFile, expectedSha)) {
-                                partFile.length()
+                            val resumeLen = validResumePrefixLen(partFile, expectedSha)
+                            if (resumeLen != null) {
+                                resumeLen
                             } else {
                                 cleanupPartAndMeta(partFile)
                                 0L
@@ -531,6 +594,25 @@ object TransferProtocol {
 
                     var fileBytes = resumeOffset
                     totalReceived += resumeOffset
+                    // One running SHA-256 covers the whole file: the already staged prefix (when
+                    // resuming) plus every chunk as it is written. It lets us snapshot a prefix
+                    // hash for `.part.meta` every [partMetaIntervalBytes] without re-reading
+                    // the file, and gives the final verification hash without a second pass.
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    if (resumeOffset > 0L) {
+                        FileInputStream(partFile).use { fis ->
+                            val buf = ByteArray(64 * 1024)
+                            var remaining = resumeOffset
+                            while (remaining > 0L) {
+                                val read = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                if (read <= 0) break
+                                digest.update(buf, 0, read)
+                                remaining -= read
+                            }
+                            check(remaining == 0L) { "Staged prefix shorter than resume offset" }
+                        }
+                    }
+                    var metaSavedAtBytes = resumeOffset
                     try {
                         FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
                             while (fileBytes < fileSize) {
@@ -543,6 +625,15 @@ object TransferProtocol {
                                 fos.write(chunk)
                                 fileBytes += chunk.size
                                 totalReceived += chunk.size
+                                digest.update(chunk)
+                                if (partMetaIntervalBytes > 0L && fileBytes - metaSavedAtBytes >= partMetaIntervalBytes) {
+                                    // Hard-kill insurance: the OS can kill the process at any moment,
+                                    // and a .meta written only in the catch block would never exist.
+                                    val prefixSha = digestSnapshotHex(digest)
+                                        ?: FileInputStream(partFile).use { computeSha256(it) }
+                                    writePartMeta(partFile, expectedSha, fileBytes, prefixSha)
+                                    metaSavedAtBytes = fileBytes
+                                }
                                 val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
                                 onProgress(
                                     TransferProgress(
@@ -562,30 +653,70 @@ object TransferProtocol {
                         // Persist partial prefix SHA-256 so the next resume can verify it safely.
                         if (partFile.exists() && partFile.length() in 1 until fileSize) {
                             runCatching {
-                                val prefixSha = FileInputStream(partFile).use { computeSha256(it) }
-                                writePartMeta(partFile, expectedSha, partFile.length(), prefixSha)
+                                val prefixLen = partFile.length()
+                                val prefixSha = if (prefixLen == fileBytes) {
+                                    digestSnapshotHex(digest) ?: FileInputStream(partFile).use { computeSha256(it) }
+                                } else {
+                                    // A partly written chunk: the digest no longer matches the file.
+                                    FileInputStream(partFile).use { computeSha256(it) }
+                                }
+                                writePartMeta(partFile, expectedSha, prefixLen, prefixSha)
                             }
                         }
                         throw e
                     }
 
-                    val actualSha = FileInputStream(partFile).use { computeSha256(it) }
-                    val ok = actualSha.equals(expectedSha, ignoreCase = true)
-                    if (ok) {
-                        val fellBack = onCommitFile(partFile, safeName, expectedMeta.mimeType)
-                        runCatching { partMetaFile(partFile).delete() }
-                        onFileCommitted(partFile, fellBack)
+                    val actualSha = if (fileBytes == fileSize) {
+                        digestSnapshotHex(digest) ?: FileInputStream(partFile).use { computeSha256(it) }
                     } else {
+                        FileInputStream(partFile).use { computeSha256(it) }
+                    }
+                    val ok = actualSha.equals(expectedSha, ignoreCase = true)
+                    if (!ok) {
                         cleanupPartAndMeta(partFile)
+                        writeEncrypted(
+                            out,
+                            cipher,
+                            FrameCodec.TYPE_FILE_ACK,
+                            JSONObject().put("ok", false).put("sha256", actualSha)
+                                .put("reason", REASON_SHA_MISMATCH).toString().toByteArray(Charsets.UTF_8)
+                        )
+                        onProgress(
+                            TransferProgress(false, "RECV", safeName, totalReceived, computedTotal, 0, "검증에 실패했어요: $safeName")
+                        )
+                        return false
                     }
 
+                    val fellBack = try {
+                        onCommitFile(partFile, safeName, expectedMeta.mimeType)
+                    } catch (e: Exception) {
+                        // The bytes verified but could not be saved (storage full, SAF provider
+                        // error, ...). Answer FILE_ACK(ok=false) right away so the sender fails
+                        // immediately instead of waiting out its 30s IO timeout; the verified
+                        // .part stays staged so a retry can commit it without re-uploading.
+                        transferLogWarn(TAG, "Commit failed for $safeName: ${e.message}", e)
+                        runCatching {
+                            writeEncrypted(
+                                out,
+                                cipher,
+                                FrameCodec.TYPE_FILE_ACK,
+                                JSONObject().put("ok", false).put("sha256", actualSha)
+                                    .put("reason", REASON_COMMIT_FAILED).toString().toByteArray(Charsets.UTF_8)
+                            )
+                        }
+                        onProgress(
+                            TransferProgress(false, "RECV", safeName, totalReceived, computedTotal, 0, "저장하지 못했어요: $safeName")
+                        )
+                        throw e
+                    }
+                    runCatching { partMetaFile(partFile).delete() }
+                    onFileCommitted(partFile, fellBack)
                     writeEncrypted(
                         out,
                         cipher,
                         FrameCodec.TYPE_FILE_ACK,
-                        JSONObject().put("ok", ok).put("sha256", actualSha).toString().toByteArray(Charsets.UTF_8)
+                        JSONObject().put("ok", true).put("sha256", actualSha).toString().toByteArray(Charsets.UTF_8)
                     )
-                    if (!ok) return false
                 }
 
                 runCatching { readEncrypted(input, cipher) }
@@ -620,12 +751,25 @@ class TransferServer(
     private val onProgress: (TransferProgress) -> Unit,
     private val maxConcurrent: Int = 4,
     /** Bind/accept failures the user should hear about (e.g. the port is already taken). */
-    private val onError: (Throwable) -> Unit = {}
+    private val onError: (Throwable) -> Unit = {},
+    /**
+     * A receive session died with an exception (dropped Wi-Fi, storage error, commit failure).
+     * Never called for a session cut short by [stop]: that is a normal shutdown.
+     */
+    private val onSessionError: (Throwable) -> Unit = {}
 ) {
     @Volatile private var running = false
     @Volatile private var serverSocket: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(maxConcurrent)
     private val slots = Semaphore(maxConcurrent)
+    private val activeSessions = AtomicInteger(0)
+
+    /**
+     * Receive sessions being handled right now. With concurrent senders finishing out of
+     * order, the service must not treat one "inactive" progress event as "everything is done"
+     * (that used to clear the live progress and even stop the service under another session).
+     */
+    val activeSessionCount: Int get() = activeSessions.get()
 
     // Connected clients, so stop() can actually cut in-flight sessions instead of only
     // closing the listening socket and leaving handler threads blocked on socket reads
@@ -655,29 +799,28 @@ class TransferServer(
         while (running) {
             try {
                 val client = ss.accept()
+                if (!running) {
+                    // stop() closed the listening socket right as a client arrived: drop it
+                    // quietly (the pool is shutting down, so there is nothing to hand it to).
+                    runCatching { client.close() }
+                    break
+                }
                 if (!slots.tryAcquire()) {
                     // Reject excess spam connections immediately without stalling accept().
                     runCatching { client.close() }
                     continue
                 }
                 clients.add(client)
-                pool.execute {
-                    try {
-                        TransferProtocol.handleIncomingConnection(
-                            socket = client,
-                            receiverName = receiverNameProvider(),
-                            stagingDir = stagingDirProvider(),
-                            onPairRequest = onPairRequest,
-                            onCommitFile = onCommitFile,
-                            onFileCommitted = onFileCommitted,
-                            onProgress = onProgress
-                        )
-                    } catch (_: Exception) {
-                        runCatching { client.close() }
-                    } finally {
-                        clients.remove(client)
-                        slots.release()
-                    }
+                activeSessions.incrementAndGet()
+                try {
+                    pool.execute { handleClient(client) }
+                } catch (e: RejectedExecutionException) {
+                    // stop() shut the pool down between accept() and execute(): a normal
+                    // shutdown race, not a receive failure (no error callback, no stuck count).
+                    activeSessions.decrementAndGet()
+                    clients.remove(client)
+                    slots.release()
+                    runCatching { client.close() }
                 }
             } catch (e: Exception) {
                 if (!running) break
@@ -688,6 +831,52 @@ class TransferServer(
                     onError(e)
                     break
                 }
+            }
+        }
+    }
+
+    /**
+     * One accepted connection on a pool thread. Whatever happens (success, rejection, network
+     * drop, commit failure), the active-session count goes down and — only when this was the
+     * last running session and no final progress event was sent — a terminal inactive
+     * progress event is emitted, so the notification/UI never stay stuck on "수신 중".
+     */
+    private fun handleClient(client: Socket) {
+        var failure: Throwable? = null
+        var terminalReported = false
+        try {
+            TransferProtocol.handleIncomingConnection(
+                socket = client,
+                receiverName = receiverNameProvider(),
+                stagingDir = stagingDirProvider(),
+                onPairRequest = onPairRequest,
+                onCommitFile = onCommitFile,
+                onFileCommitted = onFileCommitted,
+                onProgress = { progress ->
+                    if (!progress.active) terminalReported = true
+                    onProgress(progress)
+                }
+            )
+        } catch (e: Exception) {
+            failure = e
+            runCatching { client.close() }
+            if (running) {
+                // stop() closes sockets under parked handlers: only a failure while the
+                // server is still accepting is a real receive error worth reporting.
+                transferLogWarn(TransferProtocol.TAG, "Receive session failed: ${e.message}", e)
+                onSessionError(e)
+            }
+        } finally {
+            clients.remove(client)
+            slots.release()
+            val remaining = activeSessions.decrementAndGet()
+            if (remaining <= 0 && failure != null && !terminalReported && running) {
+                onProgress(
+                    TransferProgress(
+                        false, "RECV", "", 0, 0, 0,
+                        "수신을 마치지 못했어요 · 연결이 끊어졌거나 저장하지 못했어요"
+                    )
+                )
             }
         }
     }

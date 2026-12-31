@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
 import com.waveshare.app.discovery.UdpDiscoveryEngine
@@ -67,6 +68,8 @@ class TransferForegroundService : Service() {
     private var server: TransferServer? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    /** When the CPU wake lock was last (re)acquired; 0 while released during idle. */
+    private val wakeLockRenewedAtMs = AtomicLong(0L)
     private lateinit var storage: StorageAdapter
 
     // Prompt ids come from several handler threads at once; a plain counter could hand
@@ -87,6 +90,11 @@ class TransferForegroundService : Service() {
         startForeground(NOTIF_ID, buildNotification(waitingText(), 0, false))
         acquireLocks()
         startServer()
+        scope.launch {
+            // Releases used to stage resumable `.part` files in cacheDir, which the OS may
+            // evict at any moment. Those leftovers cannot be resumed from filesDir; drop them.
+            runCatching { File(cacheDir, STAGING_DIR_NAME).deleteRecursively() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -96,6 +104,26 @@ class TransferForegroundService : Service() {
             if (!busy) updateNotification(waitingText(), 0, false)
         }
         return START_STICKY
+    }
+
+    /**
+     * Android 15+ (API 35): a background `dataSync` foreground service gets only 6 hours per
+     * 24 hours. When that budget is spent the system calls this on the main thread and the
+     * service must stop within seconds — otherwise the process is killed with
+     * `RemoteServiceException` (and starting the service again is blocked for the rest of the
+     * day). Stop immediately, reject waiting prompts, and leave a normal notification that
+     * tells the user how to turn sharing back on.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timed out (startId=$startId, fgsType=$fgsType): stopping sharing")
+        rejectWaitingPrompts()
+        _progress.value = null
+        // The service is gone, so the switch must not keep claiming "공유 켜짐": turning the pref
+        // off makes the UI show OFF (its pref listener applies it) and lets the user turn sharing
+        // back on from the foreground, which resets the system's 6-hour budget.
+        AppPreferences.setSharingEnabled(this, false)
+        postTimeoutNotice()
+        stopSelf(startId)
     }
 
     /** Idle notification line: the name other devices see + the listening port. */
@@ -115,8 +143,10 @@ class TransferForegroundService : Service() {
     }
 
     private fun stagingDir(): File {
-        // App-private staging directory supports atomic `.part` resume on all Android API 22~35.
-        return File(cacheDir, "incoming_stage").apply { if (!exists()) mkdirs() }
+        // App-private files dir, NOT cacheDir: the OS may evict cache at any time, which used to
+        // wipe resumable `.part` files. filesDir survives until the app is uninstalled / cleared,
+        // so an interrupted receive can resume after a reboot or an app swipe-away.
+        return File(filesDir, STAGING_DIR_NAME).apply { if (!exists()) mkdirs() }
     }
 
     private fun defaultDownloadDir(): File =
@@ -133,6 +163,8 @@ class TransferForegroundService : Service() {
             },
             stagingDirProvider = { stagingDir() },
             onPairRequest = { req ->
+                // A sender is knocking: make sure the CPU stays awake for the prompt/handshake.
+                refreshWakeLock()
                 if (!storage.hasEnoughInternalSpace(req.totalBytes)) {
                     updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
                     return@TransferServer false
@@ -245,18 +277,11 @@ class TransferForegroundService : Service() {
                     )
                 }
             },
-            onProgress = { progress ->
-                if (progress.active) refreshWakeLock()
-                _progress.value = progress
-                val pct = if (progress.totalBytes > 0) {
-                    ((progress.transferredBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
-                } else 0
-                updateNotification(progress.statusText, pct, progress.active)
-                if (!progress.active && !AppPreferences.isSharingEnabled(this)) {
-                    // Sharing was switched off mid-transfer: the transfer was allowed to
-                    // finish, and the service now cleans itself up instead of lingering.
-                    stopSelf()
-                }
+            onProgress = { progress -> handleProgress(progress) },
+            onSessionError = { error ->
+                // handleProgress() has already surfaced the terminal message to the user when
+                // the last session died; this keeps the cause in logcat for diagnosis.
+                Log.w(TAG, "Receive session failed", error)
             },
             onError = { error ->
                 // e.g. the transfer port is already bound: say so instead of looking ready.
@@ -268,6 +293,34 @@ class TransferForegroundService : Service() {
         )
         server = srv
         scope.launch { srv.startLoop() }
+    }
+
+    /**
+     * Progress events arrive from session threads (several can run at once).
+     * - active: renew the wake lock, show the live progress.
+     * - terminal (inactive): clear the shared state ONLY when no other receive session is
+     *   still active. Before, one finished session cleared `_progress` (and stopped the
+     *   service when sharing was off) even while another session was still receiving.
+     */
+    private fun handleProgress(progress: TransferProgress) {
+        if (progress.active) {
+            refreshWakeLock()
+            _progress.value = progress
+            val pct = if (progress.totalBytes > 0) {
+                ((progress.transferredBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
+            } else 0
+            updateNotification(progress.statusText, pct, true)
+            return
+        }
+        if ((server?.activeSessionCount ?: 0) > 0) return
+        _progress.value = progress
+        updateNotification(progress.statusText, 0, false)
+        releaseWakeLock()
+        if (!AppPreferences.isSharingEnabled(this)) {
+            // Sharing was switched off mid-transfer: the transfer was allowed to
+            // finish, and the service now cleans itself up instead of lingering.
+            stopSelf()
+        }
     }
 
     private fun commitToSaf(treeUri: Uri, stagedFile: File, safeName: String, mimeType: String): Boolean {
@@ -316,12 +369,32 @@ class TransferForegroundService : Service() {
             setReferenceCounted(false)
             acquire(WAKELOCK_TIMEOUT_MS)
         }
+        wakeLockRenewedAtMs.set(System.currentTimeMillis())
     }
 
+    /**
+     * Keeps the CPU awake during a transfer. The timeout used to be set once at acquire time,
+     * so any transfer longer than 30 minutes lost the wake lock mid-flight (screen off → CPU
+     * sleep → 30s IO timeout). Now the timeout is renewed whenever the current grant is older
+     * than [WAKELOCK_RENEW_INTERVAL_MS], or re-acquired when it was released during idle.
+     */
     private fun refreshWakeLock() {
-        wakeLock?.let { wl ->
-            if (!wl.isHeld) wl.acquire(WAKELOCK_TIMEOUT_MS)
+        val wl = wakeLock ?: return
+        val now = System.currentTimeMillis()
+        val last = wakeLockRenewedAtMs.get()
+        if (wl.isHeld && last > 0L && now - last < WAKELOCK_RENEW_INTERVAL_MS) return
+        runCatching {
+            if (wl.isHeld) wl.release()
+            wl.acquire(WAKELOCK_TIMEOUT_MS)
+            wakeLockRenewedAtMs.set(now)
         }
+    }
+
+    /** No receive session is running: let the CPU sleep instead of holding a wake lock. */
+    private fun releaseWakeLock() {
+        val wl = wakeLock ?: return
+        runCatching { if (wl.isHeld) wl.release() }
+        wakeLockRenewedAtMs.set(0L)
     }
 
     private fun createChannel() {
@@ -360,9 +433,36 @@ class TransferForegroundService : Service() {
         nm.notify(NOTIF_ID, buildNotification(text, percent, active))
     }
 
-    override fun onDestroy() {
-        // Every queued prompt is rejected, not just the one on screen, so no handler
-        // thread waits out its 60s timeout after the service is gone.
+    /**
+     * Shown when the system ended the foreground service (Android 15 dataSync 6-hour limit).
+     * A separate notification id is used because stopping the service removes its own
+     * foreground notification.
+     */
+    private fun postTimeoutNotice() {
+        runCatching {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val contentPending = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+            val message = "백그라운드 수신은 한 번에 6시간까지만 켜 둘 수 있어요. " +
+                "'주변 공유'를 다시 켜면 이어서 받을 수 있어요."
+            val notice = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("WaveShare 주변 공유가 잠시 꺼졌어요")
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setContentIntent(contentPending)
+                .setAutoCancel(true)
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIF_TIMEOUT_ID, notice)
+        }
+    }
+
+    /** Rejects every waiting prompt (and the one on screen) so no handler waits out its 60s. */
+    private fun rejectWaitingPrompts() {
         synchronized(promptQueue) {
             promptQueue.forEach {
                 it.decision.complete(false)
@@ -371,10 +471,20 @@ class TransferForegroundService : Service() {
             promptQueue.clear()
         }
         _pendingPair.value = null
+    }
+
+    override fun onDestroy() {
+        // Every queued prompt is rejected, not just the one on screen, so no handler
+        // thread waits out its 60s timeout after the service is gone.
+        rejectWaitingPrompts()
+        // The service is gone: an "active" progress left in the shared StateFlow would show up
+        // as a stuck "수신 중" bar the next time the app collects it.
+        _progress.value = null
         server?.stop()
         server = null
         wifiLock?.takeIf { it.isHeld }?.release()
         wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLockRenewedAtMs.set(0L)
         scope.cancel()
         super.onDestroy()
     }
@@ -388,7 +498,11 @@ class TransferForegroundService : Service() {
         private const val ACTION_REFRESH_NAME = "com.waveshare.app.action.REFRESH_NAME"
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001
+        private const val NOTIF_TIMEOUT_ID = 1002
+        private const val TAG = "WaveShareService"
+        private const val STAGING_DIR_NAME = "incoming_stage"
         private const val WAKELOCK_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val WAKELOCK_RENEW_INTERVAL_MS = 10 * 60 * 1000L
 
         private val _pendingPair = MutableStateFlow<PendingPairPrompt?>(null)
         val pendingPair: StateFlow<PendingPairPrompt?> = _pendingPair.asStateFlow()
