@@ -26,6 +26,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.transition.AutoTransition
 import android.transition.TransitionManager
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -57,6 +58,7 @@ import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.update.UpdateCheck
 import com.waveshare.app.update.UpdateDownload
+import com.waveshare.app.update.UpdateDownloadManager
 import com.waveshare.app.update.UpdateSheet
 import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.AppPreferences
@@ -75,6 +77,7 @@ import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -98,6 +101,8 @@ class MainActivity : AppCompatActivity() {
     private var targetPeerForSend: PeerDevice? = null
     private var latestPeers: List<PeerDevice> = emptyList()
     private var pendingShareUris: List<Uri> = emptyList()
+    /** The launch share intent was already turned into [pendingShareUris] (saved across rotation). */
+    private var shareIntentHandled = false
     private var scanning = false
     private var scanFailed = false
     private var shareEnabled = false
@@ -170,6 +175,7 @@ class MainActivity : AppCompatActivity() {
             if (!restored.isNullOrEmpty()) {
                 pendingShareUris = restored
             }
+            shareIntentHandled = savedInstanceState.getBoolean(STATE_SHARE_HANDLED, false)
         }
 
         renderHistory()
@@ -267,7 +273,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        handleShareIntent(intent)
+        handleShareIntentOnce(intent)
         if (savedInstanceState == null && pendingShareUris.isEmpty() &&
             HelpDialog.shouldShowOnLaunch(this)
         ) {
@@ -283,6 +289,11 @@ class MainActivity : AppCompatActivity() {
                 UpdateCheck.told(updatePrefs, release)
                 if (!isFinishing && !isDestroyed) UpdateSheet.show(this, release, updatePrefs)
             }
+        } else {
+            // Rotated while an update download was running (or right as it finished): the
+            // download kept going in UpdateDownloadManager, so show its sheet again.
+            val updatePrefs = getSharedPreferences(UpdateCheck.PREFS_NAME, MODE_PRIVATE)
+            UpdateSheet.showIfActive(this, updatePrefs)
         }
     }
 
@@ -977,6 +988,9 @@ class MainActivity : AppCompatActivity() {
         // SAS confirmation) with the activity.
         sendScope.launch(Dispatchers.IO) {
             val stagedFiles = mutableListOf<File>()
+            var labelName = if (uris.size == 1) "공유 파일 1개" else "공유 파일 ${uris.size}개"
+            var totalBytes = 0L
+            var recorded = false
             try {
                 val items = uris.map { uri ->
                     val (name, reportedSize) = queryDisplayNameAndSize(uri)
@@ -1002,6 +1016,9 @@ class MainActivity : AppCompatActivity() {
                     meta to { openStream(uri, staged) ?: error("파일 스트림 오류") }
                 }
 
+                totalBytes = items.sumOf { it.first.size }
+                labelName = if (items.size == 1) items[0].first.name else "${items[0].first.name} 외 ${items.size - 1}개"
+
                 val ok = TransferProtocol.sendFiles(
                     host = peer.ipAddress,
                     port = peer.transferPort,
@@ -1026,8 +1043,6 @@ class MainActivity : AppCompatActivity() {
                         launch(Dispatchers.Main) { updateTransferProgressUi(p) }
                     }
                 )
-                val totalBytes = items.sumOf { it.first.size }
-                val labelName = if (items.size == 1) items[0].first.name else "${items[0].first.name} 외 ${items.size - 1}개"
                 historyStore.add(
                     TransferRecord(
                         direction = "SEND",
@@ -1038,6 +1053,7 @@ class MainActivity : AppCompatActivity() {
                         success = ok
                     )
                 )
+                recorded = true
                 withContext(Dispatchers.Main) {
                     renderHistory()
                     Toast.makeText(
@@ -1047,8 +1063,30 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    binding.txtScanStatus.text = "전송 오류: ${e.message}"
+                // A send that threw (connection dropped, file unreadable, stream error) used to
+                // publish no terminal event at all: progressTransfer stayed on screen and
+                // transferActive stayed true forever, so sharing could not even be turned off.
+                // Log it, keep a failure record, and emit the inactive event the UI waits for.
+                Log.w(TAG, "Send to ${peer.displayName} (${peer.ipAddress}) failed", e)
+                val message = "전송 오류: ${e.message ?: "알 수 없는 오류"}"
+                if (!recorded) {
+                    runCatching {
+                        historyStore.add(
+                            TransferRecord(
+                                direction = "SEND",
+                                fileName = labelName,
+                                bytes = totalBytes,
+                                peerName = peer.displayName,
+                                timestampMs = System.currentTimeMillis(),
+                                success = false
+                            )
+                        )
+                    }
+                }
+                withContext(NonCancellable + Dispatchers.Main) {
+                    renderHistory()
+                    TransferForegroundService.publishSendEnded(message)
+                    binding.txtScanStatus.text = message
                 }
             } finally {
                 stagedFiles.forEach { runCatching { it.delete() } }
@@ -1084,7 +1122,9 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShareIntent(intent)
+        // A fresh share arriving while the app runs is a new intent, not the consumed launch one.
+        shareIntentHandled = false
+        handleShareIntentOnce(intent)
     }
 
     override fun onStart() {
@@ -1212,6 +1252,7 @@ class MainActivity : AppCompatActivity() {
         if (pendingShareUris.isNotEmpty()) {
             outState.putParcelableArrayList(STATE_PENDING_URIS, ArrayList(pendingShareUris))
         }
+        outState.putBoolean(STATE_SHARE_HANDLED, shareIntentHandled)
     }
 
     private fun refreshMyIpDisplay() {
@@ -1239,9 +1280,24 @@ class MainActivity : AppCompatActivity() {
         binding.viewScanDot.alpha = 1f
     }
 
-    private fun handleShareIntent(intent: Intent?) {
+    /**
+     * Handles the launch/new share intent once. Rotation re-delivers the same intent to the
+     * recreated activity (the queue itself is restored from the saved state), so without the
+     * [shareIntentHandled] flag every rotation re-queued the same files, flipped nearby sharing
+     * on and repeated its toast. Once consumed, the intent is replaced with an empty one too.
+     */
+    private fun handleShareIntentOnce(intent: Intent?) {
+        if (shareIntentHandled) return
+        if (handleShareIntent(intent)) {
+            shareIntentHandled = true
+            setIntent(Intent())
+        }
+    }
+
+    /** Returns true when [intent] was a share of something (SEND / SEND_MULTIPLE). */
+    private fun handleShareIntent(intent: Intent?): Boolean {
         val action = intent?.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
         // Arriving from Android's share sheet means the user wants to send right away:
         // flip nearby share on so the panel is expanded and discovery is running.
         if (!shareEnabled) {
@@ -1283,11 +1339,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        return true
     }
 
     companion object {
         private const val KEY_LAST_PEER_IP = "last_peer_ip"
         private const val STATE_PENDING_URIS = "state_pending_uris"
+        private const val STATE_SHARE_HANDLED = "state_share_handled"
+        private const val TAG = "WaveShareMain"
 
         /** Sender SAS confirm wait; the receiver allows the same window for PAIR_REQ. */
         private const val SEND_SAS_CONFIRM_TIMEOUT_MS = 60_000L

@@ -114,6 +114,12 @@ class SettingsActivity : AppCompatActivity() {
             getString(R.string.settings_footer, UpdateCheck.installedVersion(this))
 
         renderAll()
+
+        // Rotated while an update download was running (or right as it finished): the
+        // download kept going in UpdateDownloadManager, so show its sheet again here.
+        if (savedInstanceState != null) {
+            UpdateSheet.showIfActive(this, updatePrefs) { renderUpdateInfo() }
+        }
     }
 
     override fun onResume() {

@@ -524,6 +524,18 @@ class TransferForegroundService : Service() {
         }
 
         /**
+         * A send from the home screen ended without a terminal progress event (it threw:
+         * connection dropped, file unreadable). Publishing an inactive event is what tells the
+         * home screen to hide its progress bar and clear its "transfer active" flag, which
+         * otherwise stayed stuck on (and blocked turning sharing off). A receive in progress
+         * owns the shared slot and is never overwritten.
+         */
+        fun publishSendEnded(statusText: String) {
+            if (_progress.value?.active == true) return
+            _progress.value = TransferProgress(false, "SEND", "", 0, 0, 0, statusText)
+        }
+
+        /**
          * Re-renders the idle notification with the current display name. Called when the
          * name is edited in Settings while sharing is on; safe to call only while sharing is on.
          */

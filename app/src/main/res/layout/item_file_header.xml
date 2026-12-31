@@ -5,7 +5,8 @@
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:minHeight="36dp"
-    android:paddingHorizontal="6dp"
+    android:paddingStart="6dp"
+    android:paddingEnd="6dp"
     android:paddingTop="6dp"
     android:paddingBottom="2dp"
     android:textAppearance="@style/TextAppearance.WaveShare.Overline" />

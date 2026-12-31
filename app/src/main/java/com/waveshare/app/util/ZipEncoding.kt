@@ -1,5 +1,6 @@
 package com.waveshare.app.util
 
+import android.annotation.SuppressLint
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.text.Normalizer
@@ -29,7 +30,11 @@ object ZipEncoding {
     /**
      * Opens a [ZipInputStream] with the given [charsetName] when the runtime
      * supports it (API 24+ on Android; always true on desktop JVM).
+     *
+     * Lint sees the API 24+ constructor without proving the guard: [sdkInt] is a parameter so
+     * the check can be tested, and every caller passes Build.VERSION.SDK_INT.
      */
+    @SuppressLint("NewApi")
     fun openZipStream(input: InputStream, charsetName: String, sdkInt: Int = Int.MAX_VALUE): ZipInputStream {
         val buffered = input.buffered()
         return if (sdkInt >= 24 && Charset.isSupported(charsetName)) {
