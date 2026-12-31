@@ -2,6 +2,7 @@ package com.waveshare.app.ui
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -62,6 +63,7 @@ import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.FileScanRules
 import com.waveshare.app.util.LocalFileItem
 import com.waveshare.app.util.LocalFiles
+import com.waveshare.app.util.SafUriRules
 import com.waveshare.app.util.ZipEncoding
 import com.waveshare.app.util.SortDirection
 import com.waveshare.app.util.SortKey
@@ -453,8 +455,16 @@ class FilesActivity : AppCompatActivity() {
 
     private fun currentDir(): DocumentFile? = stack.lastOrNull()?.let { docFrom(it) }
 
+    /**
+     * Opens a SAF document from its URI. Children of a tree folder come back as tree-based
+     * document URIs (`/tree/<treeId>/document/<docId>`); only `fromTreeUri` returns a
+     * TreeDocumentFile that can list children and rename. `fromSingleUri` would return a
+     * SingleDocumentFile whose listFiles() throws UnsupportedOperationException — which is
+     * why opening a subfolder of a picked folder used to fail with "권한이 만료됐어요".
+     * Non-SAF content URIs (MediaStore rows, ...) still go through fromSingleUri.
+     */
     private fun docFrom(uri: Uri): DocumentFile? =
-        if (uri == rootUri) DocumentFile.fromTreeUri(this, uri)
+        if (SafUriRules.isTreeBacked(uri.toString())) DocumentFile.fromTreeUri(this, uri)
         else DocumentFile.fromSingleUri(this, uri)
 
     private fun entryOf(doc: DocumentFile, path: String = ""): Entry = Entry(
@@ -2053,7 +2063,9 @@ class FilesActivity : AppCompatActivity() {
         }
         val dest = currentDir() ?: return
         val destKey = dest.uri.toString()
-        if (sources.any { destKey.startsWith(it.uri.toString()) }) {
+        // Compare normalized SAF document ids (not raw URI strings: '/' in a document id is
+        // percent-encoded, so a plain prefix test let "paste a folder into itself" through).
+        if (sources.any { SafUriRules.wouldCopyFolderIntoItself(it.uri.toString(), it.isDirectory, destKey) }) {
             toast(getString(R.string.files_failed, "폴더를 자기 안에 붙여넣을 수 없어요"))
             return
         }
@@ -2158,14 +2170,37 @@ class FilesActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * Renames a MediaStore / other non-document content:// row through the ContentResolver.
+     * DocumentsProvider documents use DocumentsContract.renameDocument instead.
+     */
+    private fun renameContentRow(uri: Uri, newName: String): Boolean = runCatching {
+        val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+        contentResolver.update(uri, values, null, null) > 0
+    }.getOrDefault(false)
+
     private fun renameEntry(entry: Entry, newName: String): Boolean = runCatching {
         val local = fileOf(entry)
         if (local != null) {
             val target = File(local.parentFile, newName)
-            if (target.exists()) false else local.renameTo(target)
-        } else {
+            if (target.exists()) {
+                false
+            } else {
+                // MediaStore rows carry a DATA path too: when the raw rename is refused (Android
+                // 11+ scoped storage without all-files access) fall back to the ContentResolver.
+                local.renameTo(target) ||
+                    (entry.uri.scheme == "content" &&
+                        !SafUriRules.isDocumentUri(entry.uri.toString()) &&
+                        renameContentRow(entry.uri, newName))
+            }
+        } else if (SafUriRules.isDocumentUri(entry.uri.toString())) {
             val renamed = DocumentsContract.renameDocument(contentResolver, entry.uri, newName)
             renamed != null || docFrom(entry.uri)?.renameTo(newName) == true
+        } else {
+            // MediaStore / other non-document content:// rows are not DocumentsProvider
+            // documents: DocumentsContract.renameDocument cannot rename them, so update the
+            // row's display name through the ContentResolver instead.
+            renameContentRow(entry.uri, newName)
         }
     }.getOrDefault(false)
 
@@ -2190,15 +2225,26 @@ class FilesActivity : AppCompatActivity() {
                 }
                 return null
             }
+            // Raw delete refused (Android 11+ scoped storage without all-files access): for a
+            // MediaStore row let the ContentResolver delete the item instead.
+            if (entry.uri.scheme == "content" && !SafUriRules.isDocumentUri(entry.uri.toString())) {
+                val removed = runCatching { contentResolver.delete(entry.uri, null, null) }.getOrDefault(0)
+                if (removed > 0) return null
+            }
             return if (!target.canWrite() && target.parentFile?.canWrite() == false) {
                 "쓰기 권한이 없어요. 설정에서 '모든 파일 접근' 권한을 확인해 주세요."
             } else {
                 "파일 시스템에서 삭제가 거부됐어요 (다른 앱이 사용 중이거나 파일명이 손상되었을 수 있어요)."
             }
         }
-        val doc = docFrom(entry.uri)
-        if (doc != null) {
-            return if (deleteRecursive(doc)) null else "저장소 문서 삭제에 실패했어요. 폴더 권한을 다시 확인해 주세요."
+        // Branch on the URI kind: DocumentFile.fromSingleUri returns a non-null wrapper for
+        // ANY content:// URI, so the old `docFrom(entry.uri) != null` test swallowed MediaStore
+        // rows (their delete() always fails) and the ContentResolver fallback was unreachable.
+        if (SafUriRules.isDocumentUri(entry.uri.toString())) {
+            val doc = docFrom(entry.uri)
+            if (doc != null) {
+                return if (deleteRecursive(doc)) null else "저장소 문서 삭제에 실패했어요. 폴더 권한을 다시 확인해 주세요."
+            }
         }
         if (entry.uri.scheme == "content") {
             return runCatching {
@@ -2256,8 +2302,12 @@ class FilesActivity : AppCompatActivity() {
             destDir.findFile(name)?.let { deleteRecursive(it) }
         }
         return if (src.isDirectory) {
+            // Snapshot the children BEFORE creating the destination folder: if the destination
+            // ends up inside the source (folder pasted into itself/descendant), listing after
+            // the create would keep discovering the folder we just made and recurse forever.
+            val children = src.listFiles()
             val newDir = destDir.createDirectory(name) ?: return false
-            src.listFiles()?.all { child -> copyLocalInto(child, newDir, child.name, policy) } ?: true
+            children?.all { child -> copyLocalInto(child, newDir, child.name, policy) } ?: true
         } else {
             val newFile = destDir.createFile(
                 mimeFromName(src.name) ?: "application/octet-stream", name
@@ -3348,8 +3398,10 @@ class FilesActivity : AppCompatActivity() {
     ): Boolean {
         val unique = FileNames.uniqueName(existingNames(destDir), name)
         return if (source.isDirectory) {
+            // Snapshot before creating the destination (same self-recursion guard as copyInto).
+            val children = source.listFiles()
             val newDir = destDir.createDirectory(unique) ?: return false
-            source.listFiles()?.all { child ->
+            children?.all { child ->
                 copyFileInto(child, child.name, null, newDir)
             } ?: true
         } else {
@@ -3404,11 +3456,16 @@ class FilesActivity : AppCompatActivity() {
         val name = resolveConflictName(existingNames(destDir), desired, policy)
             ?: return false // SKIP
         if (policy == ConflictPolicy.OVERWRITE) {
-            destDir.findFile(name)?.let { deleteRecursive(it) }
+            // Never delete the source itself when source and destination collide by name.
+            destDir.findFile(name)?.takeIf { it.uri != src.uri }?.let { deleteRecursive(it) }
         }
         return if (src.isDirectory) {
+            // Snapshot with a tree-backed DocumentFile: listing after createDirectory() would
+            // list the newly created folder when the source is (or contains) the destination,
+            // recursing without bound. The snapshot is taken before the destination exists.
+            val children = src.listFiles()
             val newDir = destDir.createDirectory(name) ?: return false
-            src.listFiles().all { copyInto(it, newDir, policy) }
+            children.all { copyInto(it, newDir, policy) }
         } else {
             val newFile = destDir.createFile(src.type ?: "application/octet-stream", name)
                 ?: return false

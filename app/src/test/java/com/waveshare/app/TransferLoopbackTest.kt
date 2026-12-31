@@ -1,20 +1,26 @@
 package com.waveshare.app
 
 import com.waveshare.app.transfer.FileItemMeta
+import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.transfer.TransferServer
-import org.junit.Assert.assertArrayEquals
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class TransferLoopbackTest {
@@ -472,5 +478,366 @@ class TransferLoopbackTest {
         val (emptySha, emptySize) = TransferProtocol.computeSha256AndSize(ByteArrayInputStream(ByteArray(0)))
         assertEquals(0L, emptySize)
         assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", emptySha)
+    }
+
+    /** Polls [condition] until it holds or [timeoutMs] elapses; fails the test on timeout. */
+    private fun waitFor(what: String, timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        assertTrue("Timed out waiting for: $what", condition())
+    }
+
+    @Test
+    fun commitExceptionAnswersAckFailureSoTheSenderFailsFast() {
+        val tempDir = Files.createTempDirectory("waveshare-commitfail-").toFile()
+        val payload = ByteArray(40_000) { i -> ((i * 7 + 1) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "keep.bin", size = payload.size.toLong(), sha256 = sha)
+
+        val serverSocket = ServerSocket(0)
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                runCatching {
+                    TransferProtocol.handleIncomingConnection(
+                        socket = ss.accept(),
+                        receiverName = "Tab A6",
+                        stagingDir = tempDir,
+                        onPairRequest = { true },
+                        onCommitFile = { _, _, _ -> throw IllegalStateException("disk full") }
+                    )
+                }.getOrDefault(false)
+            }
+        }
+
+        val lastProgress = AtomicReference<TransferProgress?>(null)
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = serverSocket.localPort,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            onProgress = { p -> lastProgress.set(p) }
+        )
+
+        // Without the FILE_ACK(ok=false) reply this call would hang in its 30s IO read timeout.
+        assertFalse(sentOk)
+        assertFalse(recvFuture.get())
+        val finalProgress = lastProgress.get()!!
+        assertFalse(finalProgress.active)
+        assertTrue(finalProgress.statusText, finalProgress.statusText.contains("저장하지 못했어요"))
+        // The verified .part stays staged so a retry can commit it without re-uploading.
+        assertTrue(File(tempDir, TransferProtocol.partFileName(meta.name, sha)).exists())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun serverReportsSessionFailureAndClearsActiveStateAfterCommitError() {
+        val tempDir = Files.createTempDirectory("waveshare-serverfail-").toFile()
+        val payload = ByteArray(30_000) { i -> ((i * 11) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "fail.bin", size = payload.size.toLong(), sha256 = sha)
+
+        val probe = ServerSocket(0)
+        val port = probe.localPort
+        probe.close()
+        val events = CopyOnWriteArrayList<TransferProgress>()
+        val sessionErrors = CopyOnWriteArrayList<Throwable>()
+        val bindError = AtomicReference<Throwable?>(null)
+        val server = TransferServer(
+            port = port,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { _, _, _ -> throw IllegalStateException("commit boom") },
+            onFileCommitted = { _, _ -> },
+            onProgress = { p -> events.add(p) },
+            onError = { e -> bindError.set(e) },
+            onSessionError = { e -> sessionErrors.add(e) }
+        )
+        val exec = Executors.newSingleThreadExecutor()
+        val loop = exec.submit { server.startLoop() }
+        Thread.sleep(300)
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+
+        assertFalse(sentOk)
+        waitFor("session error reported, count 0 and inactive progress") {
+            sessionErrors.isNotEmpty() && server.activeSessionCount == 0 && events.any { !it.active }
+        }
+        assertNull(bindError.get())
+        assertEquals(1, sessionErrors.size)
+        val last = events.last()
+        assertFalse("a failed session must end with an inactive progress event", last.active)
+        assertEquals("fail.bin", last.fileName)
+        assertTrue(last.statusText, last.statusText.contains("저장하지 못했어요"))
+
+        server.stop()
+        loop.get()
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun droppedConnectionBeforeHandshakeEndsWithInactiveProgress() {
+        val tempDir = Files.createTempDirectory("waveshare-drop-").toFile()
+        val probe = ServerSocket(0)
+        val port = probe.localPort
+        probe.close()
+        val events = CopyOnWriteArrayList<TransferProgress>()
+        val sessionErrors = CopyOnWriteArrayList<Throwable>()
+        val server = TransferServer(
+            port = port,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
+            onProgress = { p -> events.add(p) },
+            onSessionError = { e -> sessionErrors.add(e) }
+        )
+        val exec = Executors.newSingleThreadExecutor()
+        val loop = exec.submit { server.startLoop() }
+        Thread.sleep(300)
+
+        // Connect and drop without a HELLO: the handler dies in readFrame (no progress event
+        // was ever sent for this session). The server must still report it and emit a terminal
+        // inactive event so the notification cannot stay stuck on "수신 중".
+        Socket("127.0.0.1", port).close()
+
+        waitFor("dropped session reported and closed out") {
+            sessionErrors.isNotEmpty() && server.activeSessionCount == 0 && events.any { !it.active }
+        }
+        assertEquals(1, sessionErrors.size)
+        assertFalse(events.last().active)
+        assertTrue(events.last().statusText, events.last().statusText.contains("수신을 마치지 못했어요"))
+
+        server.stop()
+        loop.get()
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun periodicPartMetaLeavesAResumablePrefixAfterAHardKill() {
+        val tempDir = Files.createTempDirectory("waveshare-hardkill-").toFile()
+        val payload = ByteArray(300_000) { i -> ((i * 23 + 5) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "big.bin", size = payload.size.toLong(), sha256 = sha)
+        val partFile = File(tempDir, TransferProtocol.partFileName(meta.name, sha))
+        val killAt = 180_000L
+
+        val firstSocket = ServerSocket(0)
+        val exec = Executors.newSingleThreadExecutor()
+        val firstRun: Future<Boolean> = exec.submit<Boolean> {
+            firstSocket.use { ss ->
+                runCatching {
+                    TransferProtocol.handleIncomingConnection(
+                        socket = ss.accept(),
+                        receiverName = "Tab A6",
+                        stagingDir = tempDir,
+                        onPairRequest = { true },
+                        onCommitFile = { _, _, _ -> error("a killed transfer must not commit") },
+                        partMetaIntervalBytes = 64 * 1024,
+                        onProgress = { p ->
+                            // A hard process kill bypasses every catch/finally block. Model it with an
+                            // Error (not an Exception) so the exception-path .meta write cannot run.
+                            if (p.active && p.transferredBytes >= killAt) {
+                                throw OutOfMemoryError("simulated process kill")
+                            }
+                        }
+                    )
+                }.isSuccess
+            }
+        }
+        runCatching {
+            TransferProtocol.sendFiles(
+                host = "127.0.0.1",
+                port = firstSocket.localPort,
+                senderName = "Phone",
+                files = listOf(meta to { ByteArrayInputStream(payload) }),
+                chunkBytes = 16 * 1024
+            )
+        }
+        assertFalse("the simulated kill must abort the first session", firstRun.get())
+
+        // The periodic writer (not the catch block) left the sidecar behind, and the part file
+        // may hold extra unverified bytes past the snapshot.
+        val metaJson = JSONObject(TransferProtocol.partMetaFile(partFile).readText(Charsets.UTF_8))
+        val snapshotLen = metaJson.getLong("prefixLen")
+        assertTrue("snapshotLen=$snapshotLen", snapshotLen >= 64 * 1024 && snapshotLen < killAt)
+        assertTrue("part length=${partFile.length()}", partFile.length() > snapshotLen)
+
+        // A second sender resumes from the snapshot prefix (extra bytes truncated, verified).
+        val committed = AtomicReference<File?>(null)
+        val resumedFrom = AtomicReference(-1L)
+        val secondSocket = ServerSocket(0)
+        val secondRun: Future<Boolean> = exec.submit<Boolean> {
+            secondSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        val dest = File(tempDir, safeName)
+                        assertTrue(staged.renameTo(dest))
+                        committed.set(dest)
+                        false
+                    }
+                )
+            }
+        }
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = secondSocket.localPort,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            chunkBytes = 16 * 1024,
+            onProgress = { p ->
+                if (p.active && resumedFrom.get() < 0) resumedFrom.set(p.transferredBytes)
+            }
+        )
+
+        assertTrue(sentOk)
+        assertTrue(secondRun.get())
+        assertTrue("resumed offset ${resumedFrom.get()} must start at the snapshot", resumedFrom.get() >= snapshotLen)
+        assertTrue(resumedFrom.get() < killAt + 64 * 1024)
+        assertArrayEquals(payload, committed.get()!!.readBytes())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun serverStopDuringASessionIsNotReportedAsAnError() {
+        val tempDir = Files.createTempDirectory("waveshare-stopquiet-").toFile()
+        val probe = ServerSocket(0)
+        val port = probe.localPort
+        probe.close()
+        val events = CopyOnWriteArrayList<TransferProgress>()
+        val sessionErrors = CopyOnWriteArrayList<Throwable>()
+        val bindError = AtomicReference<Throwable?>(null)
+        val server = TransferServer(
+            port = port,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
+            onProgress = { p -> events.add(p) },
+            onError = { e -> bindError.set(e) },
+            onSessionError = { e -> sessionErrors.add(e) }
+        )
+        val exec = Executors.newSingleThreadExecutor()
+        val loop = exec.submit { server.startLoop() }
+        Thread.sleep(300)
+
+        val client = Socket("127.0.0.1", port)
+        client.soTimeout = 5_000
+        Thread.sleep(300) // handler thread is parked reading HELLO
+        assertEquals(1, server.activeSessionCount)
+
+        server.stop()
+        assertEquals(-1, client.getInputStream().read())
+        client.close()
+        loop.get()
+        waitFor("handler released its slot") { server.activeSessionCount == 0 }
+        Thread.sleep(100)
+
+        // Shutdown is not a receive failure: no error callback, no failure toast text.
+        assertTrue(sessionErrors.isEmpty())
+        assertNull(bindError.get())
+        assertTrue(events.none { !it.active })
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun concurrentSessionsKeepTheActiveCountUntilTheLastOneEnds() {
+        val tempDir = Files.createTempDirectory("waveshare-concurrent-").toFile()
+        val payloadA = ByteArray(24_000) { i -> ((i * 3 + 1) and 0xFF).toByte() }
+        val payloadB = ByteArray(20_000) { i -> ((i * 5 + 9) and 0xFF).toByte() }
+        val metaA = FileItemMeta(
+            name = "first.bin", size = payloadA.size.toLong(),
+            sha256 = TransferProtocol.computeSha256(ByteArrayInputStream(payloadA))
+        )
+        val metaB = FileItemMeta(
+            name = "second.bin", size = payloadB.size.toLong(),
+            sha256 = TransferProtocol.computeSha256(ByteArrayInputStream(payloadB))
+        )
+
+        val probe = ServerSocket(0)
+        val port = probe.localPort
+        probe.close()
+        val bothInCommit = CountDownLatch(2)
+        val releaseCommit = CountDownLatch(1)
+        val serverHolder = arrayOfNulls<TransferServer>(1)
+        val events = CopyOnWriteArrayList<Pair<TransferProgress, Int>>()
+        val server = TransferServer(
+            port = port,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { staged, safeName, _ ->
+                bothInCommit.countDown()
+                assertTrue(releaseCommit.await(5, TimeUnit.SECONDS))
+                assertTrue(staged.renameTo(File(tempDir, safeName)))
+                false
+            },
+            onFileCommitted = { _, _ -> },
+            onProgress = { p -> events.add(p to (serverHolder[0]?.activeSessionCount ?: -1)) },
+            maxConcurrent = 2
+        )
+        serverHolder[0] = server
+        val exec = Executors.newFixedThreadPool(3)
+        val loop = exec.submit { server.startLoop() }
+        Thread.sleep(300)
+
+        val sendA = exec.submit<Boolean> {
+            TransferProtocol.sendFiles(
+                host = "127.0.0.1", port = port, senderName = "Phone A",
+                files = listOf(metaA to { ByteArrayInputStream(payloadA) })
+            )
+        }
+        val sendB = exec.submit<Boolean> {
+            TransferProtocol.sendFiles(
+                host = "127.0.0.1", port = port, senderName = "Phone B",
+                files = listOf(metaB to { ByteArrayInputStream(payloadB) })
+            )
+        }
+
+        // Both sessions are inside onCommitFile at the same time: both are active.
+        assertTrue(bothInCommit.await(10, TimeUnit.SECONDS))
+        assertEquals(2, server.activeSessionCount)
+        releaseCommit.countDown()
+
+        assertTrue(sendA.get(10, TimeUnit.SECONDS))
+        assertTrue(sendB.get(10, TimeUnit.SECONDS))
+        waitFor("both sessions finished") { server.activeSessionCount == 0 && events.any { !it.first.active } }
+
+        // Only the LAST session's terminal event is delivered — and only after the counter
+        // reached 0. The earlier session's "수신 완료" is held back while the other session is
+        // still active, so the service never clears live progress or stops under it.
+        val terminal = events.filter { !it.first.active }
+        assertEquals("terminal events: $terminal", 1, terminal.size)
+        assertTrue(terminal[0].first.statusText, terminal[0].first.statusText.contains("수신 완료"))
+        assertEquals(0, terminal[0].second)
+        // Both sessions ended on their own terms: both files are committed.
+        assertTrue(File(tempDir, "first.bin").exists())
+        assertTrue(File(tempDir, "second.bin").exists())
+        assertEquals(0, server.activeSessionCount)
+
+        server.stop()
+        loop.get()
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
     }
 }
