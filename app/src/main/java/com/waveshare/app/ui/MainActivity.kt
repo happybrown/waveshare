@@ -1,6 +1,7 @@
 package com.waveshare.app.ui
 
 import android.Manifest
+import android.app.Dialog
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.ClipData
@@ -68,9 +69,12 @@ import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Files-first home. WaveShare opens as a calm file manager (storage usage,
@@ -94,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var shareEnabled = false
     private var transferActive = false
     private var shownPromptId: Long = -1L
+    private var pairDialog: Dialog? = null
     private var myIpAddress: String? = null
     private var dotAnimator: ObjectAnimator? = null
     private var lastPeerSignature: List<String> = emptyList()
@@ -236,9 +241,14 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     TransferForegroundService.pendingPair.collect { prompt ->
                         if (prompt != null && prompt.id != shownPromptId) {
+                            // A queued prompt took over (the previous one timed out or was
+                            // decided): close its dialog instead of stacking a second one.
+                            pairDialog?.dismiss()
                             shownPromptId = prompt.id
-                            showIncomingPairDialog(prompt)
+                            pairDialog = showIncomingPairDialog(prompt)
                         } else if (prompt == null) {
+                            pairDialog?.dismiss()
+                            pairDialog = null
                             shownPromptId = -1L
                         }
                     }
@@ -865,7 +875,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showIncomingPairDialog(prompt: PendingPairPrompt) {
+    private fun showIncomingPairDialog(prompt: PendingPairPrompt): Dialog {
         val req = prompt.request
         val mb = req.totalBytes / (1024.0 * 1024.0)
         val dangerNote = if (req.files.any { it.isDangerous }) {
@@ -883,13 +893,48 @@ class MainActivity : AppCompatActivity() {
             dangerNote
         )
 
-        MaterialAlertDialogBuilder(this)
+        return MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_pair_title)
             .setMessage(message)
             .setCancelable(false)
             .setNegativeButton(R.string.dialog_pair_reject) { _, _ -> prompt.decision.complete(false) }
             .setPositiveButton(R.string.dialog_pair_accept) { _, _ -> prompt.decision.complete(true) }
             .show()
+    }
+
+    /**
+     * Sender-side SAS gate (called on the sending IO thread, before PAIR_REQ): the user
+     * compares the code with the one on the receiver's screen and confirms the receiver's
+     * name, mirroring the receiver's accept dialog. No answer within the timeout cancels.
+     */
+    private fun confirmSendSas(peer: PeerDevice, receiverName: String, sas: String, fileCount: Int, totalBytes: Long): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        lifecycleScope.launch(Dispatchers.Main) {
+            if (isFinishing || isDestroyed) {
+                deferred.complete(false)
+                return@launch
+            }
+            val mb = totalBytes / (1024.0 * 1024.0)
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(R.string.dialog_send_sas_title)
+                .setMessage(
+                    getString(
+                        R.string.dialog_send_sas_message,
+                        receiverName,
+                        peer.ipAddress,
+                        sas,
+                        fileCount,
+                        String.format(Locale.US, "%.2f", mb)
+                    )
+                )
+                .setCancelable(false)
+                .setNegativeButton(R.string.action_cancel) { _, _ -> deferred.complete(false) }
+                .setPositiveButton(R.string.dialog_send_sas_confirm) { _, _ -> deferred.complete(true) }
+                .show()
+        }
+        return runBlocking {
+            withTimeoutOrNull(SEND_SAS_CONFIRM_TIMEOUT_MS) { deferred.await() } ?: false
+        }
     }
 
     private fun sendUrisToPeer(peer: PeerDevice, uris: List<Uri>) {
@@ -929,8 +974,17 @@ class MainActivity : AppCompatActivity() {
                     chunkBytes = DeviceTier.recommendedChunkBytes(this@MainActivity),
                     onSasReady = { sas ->
                         launch(Dispatchers.Main) {
-                            binding.txtScanStatus.text = "상대 수락 대기 · 확인 코드: $sas"
+                            binding.txtScanStatus.text = "확인 숫자 비교 중 · 확인 코드: $sas"
                         }
+                    },
+                    onConfirmSas = { receiverName, sas ->
+                        confirmSendSas(
+                            peer = peer,
+                            receiverName = receiverName,
+                            sas = sas,
+                            fileCount = items.size,
+                            totalBytes = items.sumOf { it.first.size }
+                        )
                     },
                     onProgress = { p ->
                         launch(Dispatchers.Main) { updateTransferProgressUi(p) }
@@ -1190,5 +1244,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val KEY_LAST_PEER_IP = "last_peer_ip"
         private const val STATE_PENDING_URIS = "state_pending_uris"
+
+        /** Sender SAS confirm wait; the receiver allows the same window for PAIR_REQ. */
+        private const val SEND_SAS_CONFIRM_TIMEOUT_MS = 60_000L
     }
 }

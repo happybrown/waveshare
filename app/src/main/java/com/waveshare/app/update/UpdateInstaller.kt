@@ -9,6 +9,7 @@ import android.os.Build
 import com.waveshare.app.R
 import kotlin.coroutines.cancellation.CancellationException
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Installs a checked update APK (UpdateDownload) through Android's PackageInstaller session API
@@ -37,7 +38,21 @@ object UpdateInstaller {
     private const val STATUS_URI_PREFIX = "waveshare://update-install/"
 
     /** Which step of a session install stopped, when nothing was committed. */
-    enum class Failure { SESSION, WRITE, COMMIT }
+    enum class Failure { SESSION, WRITE, COMMIT, BUSY }
+
+    /**
+     * One install at a time, process-wide: a double tap or a second sheet must not create
+     * a second PackageInstaller session for the same update.
+     */
+    internal class InstallGate {
+        private val held = AtomicBoolean(false)
+        fun tryAcquire(): Boolean = held.compareAndSet(false, true)
+        fun release() {
+            held.set(false)
+        }
+    }
+
+    private val gate = InstallGate()
 
     sealed class Result {
         /** The session was committed; the installer answers at [UpdateInstallReceiver]. */
@@ -51,9 +66,21 @@ object UpdateInstaller {
      * Creates a session for this package, copies [apk] into it, fsyncs and commits it, with a
      * PendingIntent broadcast to [UpdateInstallReceiver] as the answer. Blocks while the file
      * is copied (a few tens of milliseconds for a ~3 MB APK), so call it off the main thread.
-     * A cancellation abandons the session and is rethrown; any other failure is a [Result].
+     * [isCancelled] is polled per chunk and again right before commit: a cancellation there
+     * abandons the session and throws [CancellationException], so closing the sheet mid-copy
+     * never leaves a committed install behind. A second concurrent call fails as
+     * [Failure.BUSY] instead of creating a duplicate session.
      */
-    fun install(context: Context, apk: File): Result {
+    fun install(context: Context, apk: File, isCancelled: () -> Boolean = { false }): Result {
+        if (!gate.tryAcquire()) return Result.Failed(Failure.BUSY)
+        try {
+            return installLocked(context, apk, isCancelled)
+        } finally {
+            gate.release()
+        }
+    }
+
+    private fun installLocked(context: Context, apk: File, isCancelled: () -> Boolean): Result {
         if (!apk.isFile || apk.length() <= 0L) return Result.Failed(Failure.SESSION)
         val installer: PackageInstaller = try {
             context.packageManager.packageInstaller
@@ -87,6 +114,7 @@ object UpdateInstaller {
                     apk.inputStream().use { input ->
                         val buf = ByteArray(CHUNK)
                         while (true) {
+                            if (isCancelled()) throw CancellationException("Install cancelled")
                             val n = input.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
@@ -102,6 +130,11 @@ object UpdateInstaller {
             } catch (e: Exception) {
                 abandon(installer, session, sessionId)
                 return Result.Failed(Failure.WRITE)
+            }
+            // Last chance: cancelled after the copy but before commit must not install.
+            if (isCancelled()) {
+                abandon(installer, session, sessionId)
+                throw CancellationException("Install cancelled")
             }
             try {
                 session.commit(callbackIntent(context, sessionId).intentSender)

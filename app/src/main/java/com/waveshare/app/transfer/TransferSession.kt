@@ -36,7 +36,9 @@ data class IncomingPairRequest(
     val senderName: String,
     val sasCode: String,
     val files: List<FileItemMeta>,
-    val totalBytes: Long
+    val totalBytes: Long,
+    /** Peer's IP as seen on the socket; used to rate-limit pair prompts per sender. */
+    val senderAddress: String = ""
 )
 
 data class TransferProgress(
@@ -215,6 +217,14 @@ object TransferProtocol {
         chunkBytes: Int = 64 * 1024,
         connectTimeoutMs: Int = 8000,
         onSasReady: (String) -> Unit = {},
+        /**
+         * Sender-side SAS gate, symmetric with the receiver's accept prompt: called with the
+         * receiver's HELLO name and the SAS code after the handshake, before PAIR_REQ is sent.
+         * Returning false aborts before the receiver is ever prompted, so a spoofed or wrong
+         * peer (whose SAS will not match the one on the intended device) gets no file list.
+         * Blocks the sending thread while it waits for the user.
+         */
+        onConfirmSas: (receiverName: String, sasCode: String) -> Boolean = { _, _ -> true },
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
         require(files.isNotEmpty()) { "No files to send" }
@@ -247,6 +257,17 @@ object TransferProtocol {
 
             val sas = LanCrypto.deriveSasCode(ownKeys.public.encoded, peerPubBytes, salt)
             onSasReady(sas)
+
+            // The name is peer-controlled text: one line, capped, for the confirm dialog.
+            val receiverName = peerHello.optString("name", "")
+                .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
+                .trim()
+                .take(48)
+                .ifEmpty { host }
+            if (!onConfirmSas(receiverName, sas)) {
+                onProgress(TransferProgress(false, "SEND", "", 0, files.sumOf { it.first.size }, 0, "전송을 취소했습니다."))
+                return false
+            }
 
             val shared = LanCrypto.deriveSharedSecret(ownKeys, peerPub)
             val (s2rKey, r2sKey) = LanCrypto.deriveDirectionalKeys(shared, salt)
@@ -409,8 +430,12 @@ object TransferProtocol {
             val cipher = LanSessionCipher(sendKey = r2sKey, recvKey = s2rKey, roleSalt = LanCrypto.ROLE_RECEIVER)
 
             cipher.use {
-                // 2. Decrypt PAIR_REQ and validate metadata bounds
+                // 2. Decrypt PAIR_REQ and validate metadata bounds. The sender may still be
+                // looking at its SAS confirm dialog, so allow the pair-wait window here too
+                // instead of the shorter transfer IO timeout.
+                s.soTimeout = PAIR_WAIT_TIMEOUT_MS
                 val (reqType, reqPayload) = readEncrypted(input, cipher)
+                s.soTimeout = TRANSFER_IO_TIMEOUT_MS
                 require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }
                 val reqJson = JSONObject(String(reqPayload, Charsets.UTF_8))
                 val arr = reqJson.getJSONArray("files")
@@ -434,10 +459,16 @@ object TransferProtocol {
                 }
 
                 val incoming = IncomingPairRequest(
-                    senderName = reqJson.optString("name", "Android").take(48),
+                    // Peer-controlled text shown in a dialog/notification: one line, capped.
+                    senderName = reqJson.optString("name", "Android")
+                        .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
+                        .trim()
+                        .take(48)
+                        .ifEmpty { "Android" },
                     sasCode = sas,
                     files = approvedFiles,
-                    totalBytes = computedTotal
+                    totalBytes = computedTotal,
+                    senderAddress = s.inetAddress?.hostAddress ?: ""
                 )
 
                 val accepted = onPairRequest(incoming)
@@ -583,20 +614,40 @@ class TransferServer(
     private val onCommitFile: (stagedFile: File, safeName: String, mimeType: String) -> Unit,
     private val onFileCommitted: (File) -> Unit,
     private val onProgress: (TransferProgress) -> Unit,
-    private val maxConcurrent: Int = 4
+    private val maxConcurrent: Int = 4,
+    /** Bind/accept failures the user should hear about (e.g. the port is already taken). */
+    private val onError: (Throwable) -> Unit = {}
 ) {
     @Volatile private var running = false
-    private var serverSocket: ServerSocket? = null
+    @Volatile private var serverSocket: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(maxConcurrent)
     private val slots = Semaphore(maxConcurrent)
 
+    // Connected clients, so stop() can actually cut in-flight sessions instead of only
+    // closing the listening socket and leaving handler threads blocked on socket reads
+    // (shutdownNow cannot interrupt a blocking read; closing the socket can).
+    private val clients: MutableSet<Socket> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Socket, Boolean>())
+
     fun startLoop() {
         running = true
-        val ss = ServerSocket().apply {
-            reuseAddress = true
-            bind(InetSocketAddress(port))
+        val ss = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+        } catch (e: Exception) {
+            running = false
+            onError(e)
+            return
         }
         serverSocket = ss
+        if (!running) {
+            // stop() raced the bind: do not leak a listening socket nobody owns.
+            runCatching { ss.close() }
+            serverSocket = null
+            return
+        }
         while (running) {
             try {
                 val client = ss.accept()
@@ -605,6 +656,7 @@ class TransferServer(
                     runCatching { client.close() }
                     continue
                 }
+                clients.add(client)
                 pool.execute {
                     try {
                         TransferProtocol.handleIncomingConnection(
@@ -619,11 +671,19 @@ class TransferServer(
                     } catch (_: Exception) {
                         runCatching { client.close() }
                     } finally {
+                        clients.remove(client)
                         slots.release()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (!running) break
+                // A transient accept failure should not spin silently forever: if the
+                // listening socket itself is dead, report it and stop the loop.
+                if (ss.isClosed) {
+                    running = false
+                    onError(e)
+                    break
+                }
             }
         }
     }
@@ -632,6 +692,8 @@ class TransferServer(
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
+        // Closing client sockets unblocks handler threads parked in readFrame/readEncrypted.
+        clients.forEach { runCatching { it.close() } }
         pool.shutdownNow()
         runCatching { pool.awaitTermination(2, TimeUnit.SECONDS) }
     }

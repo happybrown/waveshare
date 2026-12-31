@@ -30,6 +30,7 @@ import com.waveshare.app.R
 import com.waveshare.app.databinding.SheetUpdateBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -179,12 +180,19 @@ object UpdateSheet {
             // installer's own answer (confirmation screen, success, failure) is a broadcast to
             // UpdateInstallReceiver, which opens the confirmation and tells the user the result.
             installJob = activity.lifecycleScope.launch {
+                // Dismissing the sheet cancels this job; the installer polls it per chunk
+                // and before commit, abandoning the session instead of installing anyway.
+                val self = currentCoroutineContext()[Job]
                 val result = withContext(Dispatchers.IO) {
-                    UpdateInstaller.install(activity.applicationContext, f)
+                    UpdateInstaller.install(activity.applicationContext, f) {
+                        self?.isCancelled == true
+                    }
                 }
                 installJob = null
                 if (closed || step != Step.INSTALL_READY) return@launch
-                v.btnPrimary.isEnabled = true
+                // Committed: keep the button disabled so a second tap cannot start another
+                // session while the installer is answering. Only a failure may retry.
+                v.btnPrimary.isEnabled = result is UpdateInstaller.Result.Failed
                 v.installHint.text = activity.getString(
                     when (result) {
                         UpdateInstaller.Result.Committed -> R.string.update_install_prompt

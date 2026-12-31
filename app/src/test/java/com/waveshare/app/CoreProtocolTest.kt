@@ -95,4 +95,38 @@ class CoreProtocolTest {
         assertTrue(FrameCodec.isPotentiallyDangerousFile("app-release.apk"))
         assertFalse(FrameCodec.isPotentiallyDangerousFile("episode01.mp3"))
     }
+
+    @Test
+    fun sanitizeTruncatesByUtf8BytesKeepingExtension() {
+        // 180 Korean characters are 540 UTF-8 bytes: a character cap would blow the
+        // 255-byte filesystem name limit (and the receiver's .part wrapping on top).
+        val korean = "가".repeat(180) + ".mp3"
+        val cleaned = FrameCodec.sanitizeFileName(korean)
+        assertTrue(cleaned.endsWith(".mp3"))
+        assertTrue(
+            "name is ${cleaned.toByteArray(Charsets.UTF_8).size} bytes",
+            cleaned.toByteArray(Charsets.UTF_8).size <= FrameCodec.MAX_NAME_BYTES
+        )
+        // No split multi-byte character at the cut: re-encoding round-trips cleanly.
+        assertEquals(cleaned, String(cleaned.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+        assertFalse(cleaned.contains('\uFFFD'))
+
+        // Surrogate pairs (4-byte emoji) are never split either.
+        val emoji = "🐶".repeat(100) + ".png"
+        val cleanedEmoji = FrameCodec.sanitizeFileName(emoji)
+        assertTrue(cleanedEmoji.endsWith(".png"))
+        assertTrue(cleanedEmoji.toByteArray(Charsets.UTF_8).size <= FrameCodec.MAX_NAME_BYTES)
+        assertEquals(cleanedEmoji, String(cleanedEmoji.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+    }
+
+    @Test
+    fun sanitizeStripsTrailingDotsAndRemainingBidiControls() {
+        assertEquals("file.txt", FrameCodec.sanitizeFileName("file.txt..."))
+        assertEquals("file.txt", FrameCodec.sanitizeFileName("file.txt. . "))
+        // U+061C ARABIC LETTER MARK and U+2060 WORD JOINER also disguise extensions.
+        assertEquals("file.mp3apk", FrameCodec.sanitizeFileName("file.mp3\u061Capk"))
+        assertEquals("file.mp3apk", FrameCodec.sanitizeFileName("file.mp3\u2060apk"))
+        // A name of nothing but dots falls back instead of returning an empty/hidden name.
+        assertTrue(FrameCodec.sanitizeFileName("...").startsWith("file_"))
+    }
 }

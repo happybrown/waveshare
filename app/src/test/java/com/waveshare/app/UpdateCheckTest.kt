@@ -1,7 +1,10 @@
 package com.waveshare.app
 
 import com.waveshare.app.update.UpdateCheck
+import com.waveshare.app.update.UpdateDownload
 import com.waveshare.app.update.UpdateHttp
+import java.io.File
+import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -183,6 +186,42 @@ class UpdateCheckTest {
         // An unknown digest algorithm is ignored, falling back to the notes / checksum file.
         val unknownAlgo = JSONArray().put(asset("WaveShare-0.12.3-release.apk", digest = "sha512:abcd"))
         assertNull(UpdateCheck.parse(releaseJson(assets = unknownAlgo), "0.12.2")?.apk?.sha256)
+    }
+
+    // ---- Asset-name whitelist ----
+
+    @Test
+    fun safeAssetNameRejectsTraversalAndSeparators() {
+        assertTrue(UpdateCheck.isSafeAssetName("WaveShare-0.12.3-release.apk"))
+        assertTrue(UpdateCheck.isSafeAssetName("WaveShare-0.12.3-release.apk.sha256"))
+        assertFalse(UpdateCheck.isSafeAssetName("../../evil.apk"))
+        assertFalse(UpdateCheck.isSafeAssetName("..%2Fevil.apk".replace("%2F", "/")))
+        assertFalse(UpdateCheck.isSafeAssetName("a/b.apk"))
+        assertFalse(UpdateCheck.isSafeAssetName("a\\b.apk"))
+        assertFalse(UpdateCheck.isSafeAssetName("WaveShare 0.12.3.apk"))
+        assertFalse(UpdateCheck.isSafeAssetName(".hidden.apk"))
+        assertFalse(UpdateCheck.isSafeAssetName("WaveShare..apk"))
+        assertFalse(UpdateCheck.isSafeAssetName(""))
+        assertFalse(UpdateCheck.isSafeAssetName("a".repeat(129) + ".apk"))
+    }
+
+    @Test
+    fun parseSkipsApkWithTraversalAssetName() {
+        val assets = JSONArray().put(asset("../../evil.apk", digest = null))
+        assertNull(UpdateCheck.parse(releaseJson(assets = assets), "0.12.2")?.apk)
+    }
+
+    @Test
+    fun fileInDirStaysInsideCacheFolder() {
+        val dir = Files.createTempDirectory("waveshare-updates-").toFile()
+        val inside = UpdateDownload.fileInDir(dir, "WaveShare-0.12.3-release.apk")
+        assertNotNull(inside)
+        assertEquals(dir.canonicalFile, inside!!.canonicalFile.parentFile)
+        assertNotNull(UpdateDownload.fileInDir(dir, "WaveShare-0.12.3-release.apk.part"))
+        assertNull(UpdateDownload.fileInDir(dir, "../../evil.apk"))
+        assertNull(UpdateDownload.fileInDir(dir, "sub/evil.apk"))
+        assertNull(UpdateDownload.fileInDir(dir, File(dir, "x.apk").absolutePath))
+        dir.deleteRecursively()
     }
 
     // ---- Checksums ----

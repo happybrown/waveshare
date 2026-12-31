@@ -227,6 +227,10 @@ object UpdateCheck {
             val a = assets.opt(i) as? JSONObject ?: continue
             val name = a.opt("name") as? String ?: continue
             val url = a.opt("browser_download_url") as? String ?: continue
+            // The name becomes a file name in the cache: whitelist it so a crafted asset
+            // name ("../../x.apk", "a/b.apk") can never escape the update folder, even
+            // though the URL check below already pins it under this release's path.
+            if (!isSafeAssetName(name)) continue
             if (url != base + name || !UpdateHttp.isAllowedUrl(url)) continue
             if (name.endsWith(".sha256", ignoreCase = true)) {
                 if (shaUrl == null) shaUrl = url
@@ -257,6 +261,15 @@ object UpdateCheck {
         val shaAsset = if (digest == null) assetsUrl(assets, base + "$name.sha256") ?: shaUrl else null
         return Apk(name, url, size, digest, shaAsset)
     }
+
+    /**
+     * Whether a release asset [name] is safe to use as a plain file name: letters, digits,
+     * dot, dash and underscore only, starting alphanumeric, no "..", capped in length.
+     * Covers `WaveShare-<version>-release.apk` and its `.apk.sha256` sibling; anything with
+     * a path separator, backslash, space or control character is rejected.
+     */
+    fun isSafeAssetName(name: String): Boolean =
+        name.length in 1..MAX_ASSET_NAME && !name.contains("..") && ASSET_NAME.matches(name)
 
     private fun assetsUrl(assets: JSONArray, wantedUrl: String): String? {
         for (i in 0 until minOf(assets.length(), MAX_ASSETS)) {
@@ -382,6 +395,8 @@ object UpdateCheck {
             .map { p -> p.toIntOrNull()?.takeIf { it >= 0 } ?: 0 }
 
     private val VERSION = Regex("""\d{1,4}(\.\d{1,4}){0,3}""")
+    private val ASSET_NAME = Regex("""[A-Za-z0-9][A-Za-z0-9._-]*""")
+    private const val MAX_ASSET_NAME = 128
     private val HEX64 = Regex("""[0-9a-fA-F]{64}""")
     private val SHA_IN_BODY = Regex("""(?i)sha-?256[^0-9a-fA-F]{0,48}([0-9a-fA-F]{64})""")
     /** A heading in a release's notes: "## English" as written, "**English**" as published. */

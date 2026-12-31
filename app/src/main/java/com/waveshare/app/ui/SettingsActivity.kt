@@ -279,9 +279,11 @@ class SettingsActivity : AppCompatActivity() {
         if (checked) {
             requestNotifPermissionIfNeeded()
             TransferForegroundService.start(this)
-        } else {
+        } else if (TransferForegroundService.progress.value?.active != true) {
             TransferForegroundService.stop(this)
         }
+        // Mid-transfer: leave the service up; it stops itself when the transfer finishes
+        // and sharing is off (see TransferForegroundService.onProgress).
         renderBackgroundReceive()
         Toast.makeText(
             this,
