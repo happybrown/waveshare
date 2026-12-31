@@ -43,10 +43,12 @@ class PairPromptGateTest {
     fun promptTimerRunsFromHeadPromotionWithinTotalCap() {
         // Shown immediately: the full 60s decision window.
         assertEquals(60_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 0))
-        // Queued 30s behind another prompt: still a full minute once shown, because the
-        // 70s total cap (sender gives up at 75s) has room. The old arrival-based timer
-        // would have left only 30s here.
-        assertEquals(60_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 30_000))
+        // Queued 30s behind another prompt: 40s once shown. The timer runs from
+        // promotion, but the 70s total cap (sender gives up at 75s) still bounds it;
+        // the old arrival-based timer would have left only 30s here.
+        assertEquals(40_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 30_000))
+        // Queued only 5s: the full minute fits inside the cap.
+        assertEquals(60_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 5_000))
         // Queued 65s: only the remainder of the total cap is left, so the reply still
         // reaches the sender before its 75s wait ends.
         assertEquals(5_000L, PairPromptTiming.headWaitMs(arrivedAtMs = 0, becameHeadAtMs = 65_000))
