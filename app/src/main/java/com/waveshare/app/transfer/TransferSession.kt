@@ -64,7 +64,8 @@ object TransferProtocol {
     private const val MAX_FILE_BYTES = 20L * 1024 * 1024 * 1024 // 20 GB safety cap
     internal const val MAX_CHUNK_BYTES = 1024 * 1024 // 1 MB (comfortably below 2 MB frame cap)
     private const val TRANSFER_IO_TIMEOUT_MS = 30_000
-    private const val PAIR_WAIT_TIMEOUT_MS = 75_000 // > 60s receiver prompt timeout
+    /** Sender's wait for PAIR_ACCEPT/REJECT; PairPromptTiming derives its cap from this. */
+    internal const val PAIR_WAIT_TIMEOUT_MS = 75_000L // > 60s receiver prompt timeout
     private val MIME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}\$")
 
     internal fun sanitizeMimeType(raw: String?): String {
@@ -295,7 +296,7 @@ object TransferProtocol {
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REQ, pairReq.toString().toByteArray(Charsets.UTF_8))
 
                 // Allow receiver up to 60s to tap Accept/Reject without premature sender timeout.
-                s.soTimeout = PAIR_WAIT_TIMEOUT_MS
+                s.soTimeout = PAIR_WAIT_TIMEOUT_MS.toInt()
                 val (respType, _) = readEncrypted(input, cipher)
                 s.soTimeout = TRANSFER_IO_TIMEOUT_MS
                 if (respType != FrameCodec.TYPE_PAIR_ACCEPT) {
@@ -436,7 +437,7 @@ object TransferProtocol {
                 // 2. Decrypt PAIR_REQ and validate metadata bounds. The sender may still be
                 // looking at its SAS confirm dialog, so allow the pair-wait window here too
                 // instead of the shorter transfer IO timeout.
-                s.soTimeout = PAIR_WAIT_TIMEOUT_MS
+                s.soTimeout = PAIR_WAIT_TIMEOUT_MS.toInt()
                 val (reqType, reqPayload) = readEncrypted(input, cipher)
                 s.soTimeout = TRANSFER_IO_TIMEOUT_MS
                 require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }

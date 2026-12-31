@@ -16,6 +16,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -66,11 +68,14 @@ import com.waveshare.app.util.NetworkUtils
 import com.waveshare.app.util.StorageBreakdown
 import java.io.File
 import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -99,6 +104,7 @@ class MainActivity : AppCompatActivity() {
     private var transferActive = false
     private var shownPromptId: Long = -1L
     private var pairDialog: Dialog? = null
+    private var sendConfirmDialog: Dialog? = null
     private var myIpAddress: String? = null
     private var dotAnimator: ObjectAnimator? = null
     private var lastPeerSignature: List<String> = emptyList()
@@ -908,38 +914,68 @@ class MainActivity : AppCompatActivity() {
      * name, mirroring the receiver's accept dialog. No answer within the timeout cancels.
      */
     private fun confirmSendSas(peer: PeerDevice, receiverName: String, sas: String, fileCount: Int, totalBytes: Long): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
-        lifecycleScope.launch(Dispatchers.Main) {
-            if (isFinishing || isDestroyed) {
-                deferred.complete(false)
-                return@launch
+        val pending = PendingSendConfirm(
+            receiverName = receiverName,
+            ipAddress = peer.ipAddress,
+            sas = sas,
+            fileCount = fileCount,
+            totalBytes = totalBytes,
+            decision = CompletableDeferred()
+        )
+        pendingSendConfirm = pending
+        // Show on whichever instance is current; onResume re-shows after rotation.
+        mainHandler.post { currentInstance?.get()?.showPendingSendConfirm() }
+        try {
+            return runBlocking {
+                withTimeoutOrNull(SEND_SAS_CONFIRM_TIMEOUT_MS) { pending.decision.await() } ?: false
             }
-            val mb = totalBytes / (1024.0 * 1024.0)
-            MaterialAlertDialogBuilder(this@MainActivity)
-                .setTitle(R.string.dialog_send_sas_title)
-                .setMessage(
-                    getString(
-                        R.string.dialog_send_sas_message,
-                        receiverName,
-                        peer.ipAddress,
-                        sas,
-                        fileCount,
-                        String.format(Locale.US, "%.2f", mb)
-                    )
+        } finally {
+            if (pendingSendConfirm === pending) pendingSendConfirm = null
+            mainHandler.post { currentInstance?.get()?.dismissSendConfirmDialog() }
+        }
+    }
+
+    /** Shows the waiting sender SAS confirmation, if any, on this instance. */
+    private fun showPendingSendConfirm() {
+        val pending = pendingSendConfirm ?: return
+        if (pending.decision.isCompleted) {
+            if (pendingSendConfirm === pending) pendingSendConfirm = null
+            return
+        }
+        if (isFinishing || isDestroyed || sendConfirmDialog?.isShowing == true) return
+        val mb = pending.totalBytes / (1024.0 * 1024.0)
+        fun decide(value: Boolean) {
+            if (pendingSendConfirm === pending) pendingSendConfirm = null
+            pending.decision.complete(value)
+        }
+        sendConfirmDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_send_sas_title)
+            .setMessage(
+                getString(
+                    R.string.dialog_send_sas_message,
+                    pending.receiverName,
+                    pending.ipAddress,
+                    pending.sas,
+                    pending.fileCount,
+                    String.format(Locale.US, "%.2f", mb)
                 )
-                .setCancelable(false)
-                .setNegativeButton(R.string.action_cancel) { _, _ -> deferred.complete(false) }
-                .setPositiveButton(R.string.dialog_send_sas_confirm) { _, _ -> deferred.complete(true) }
-                .show()
-        }
-        return runBlocking {
-            withTimeoutOrNull(SEND_SAS_CONFIRM_TIMEOUT_MS) { deferred.await() } ?: false
-        }
+            )
+            .setCancelable(false)
+            .setNegativeButton(R.string.action_cancel) { _, _ -> decide(false) }
+            .setPositiveButton(R.string.dialog_send_sas_confirm) { _, _ -> decide(true) }
+            .show()
+    }
+
+    private fun dismissSendConfirmDialog() {
+        sendConfirmDialog?.dismiss()
+        sendConfirmDialog = null
     }
 
     private fun sendUrisToPeer(peer: PeerDevice, uris: List<Uri>) {
         binding.txtScanStatus.text = "파일 무결성(SHA-256) 계산 중…"
-        lifecycleScope.launch(Dispatchers.IO) {
+        // Process scope: rotating mid-send must not cancel the transfer (or its
+        // SAS confirmation) with the activity.
+        sendScope.launch(Dispatchers.IO) {
             val stagedFiles = mutableListOf<File>()
             try {
                 val items = uris.map { uri ->
@@ -1005,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     renderHistory()
                     Toast.makeText(
-                        this@MainActivity,
+                        applicationContext,
                         if (ok) "전송 완료!" else "전송이 중단되었거나 거절되었습니다.",
                         Toast.LENGTH_SHORT
                     ).show()
@@ -1066,6 +1102,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        currentInstance = WeakReference(this)
+        // A sender SAS confirmation may be waiting across a rotation: show it again
+        // on this instance instead of leaving the send to time out unseen.
+        showPendingSendConfirm()
         refreshMyIpDisplay()
         renderStorage()
         renderAllFilesBanner()
@@ -1186,6 +1226,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        // The dialog belongs to this instance; the pending confirmation itself
+        // survives and is re-shown by the next instance's onResume.
+        dismissSendConfirmDialog()
+        if (currentInstance?.get() === this) currentInstance = null
         getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(prefsListener)
         discovery.stop()
@@ -1247,5 +1291,26 @@ class MainActivity : AppCompatActivity() {
 
         /** Sender SAS confirm wait; the receiver allows the same window for PAIR_REQ. */
         private const val SEND_SAS_CONFIRM_TIMEOUT_MS = 60_000L
+
+        /** A sender SAS confirmation waiting for the user, across activity instances. */
+        private class PendingSendConfirm(
+            val receiverName: String,
+            val ipAddress: String,
+            val sas: String,
+            val fileCount: Int,
+            val totalBytes: Long,
+            val decision: CompletableDeferred<Boolean>
+        )
+
+        @Volatile
+        private var pendingSendConfirm: PendingSendConfirm? = null
+
+        @Volatile
+        private var currentInstance: WeakReference<MainActivity>? = null
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        /** Sends outlive the activity instance that started them (rotation). */
+        private val sendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

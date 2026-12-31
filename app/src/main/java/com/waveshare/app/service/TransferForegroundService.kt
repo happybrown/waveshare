@@ -46,10 +46,14 @@ data class PendingPairPrompt(
     val request: IncomingPairRequest,
     val decision: CompletableDeferred<Boolean>,
     /** Completed when this prompt reaches the head of the queue and is shown. */
-    val headSignal: CompletableDeferred<Unit> = CompletableDeferred(),
-    /** When it became head; the decision timer runs from here, not from arrival. */
+    val headSignal: CompletableDeferred<Unit> = CompletableDeferred()
+) {
+    /**
+     * When it became head; the decision timer runs from here, not from arrival.
+     * Outside the constructor so mutating it does not change equals/hashCode.
+     */
     @Volatile var becameHeadAtMs: Long = 0L
-)
+}
 
 /**
  * Foreground service keeping TCP receiver alive with WifiLock + WakeLock (API 22~35).

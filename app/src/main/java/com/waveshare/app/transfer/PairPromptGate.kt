@@ -65,14 +65,19 @@ class PairPromptGate(
  * The decision timer runs from when the prompt reaches the head of the queue (is actually
  * shown), not from when it arrived: a prompt queued behind another must not expire moments
  * after appearing. The total wait is still capped, because the sender only waits
- * PAIR_WAIT_TIMEOUT_MS (75s) for the PAIR_ACCEPT/REJECT reply -- letting a queued prompt
+ * [TransferProtocol.PAIR_WAIT_TIMEOUT_MS] for the PAIR_ACCEPT/REJECT reply -- letting a queued prompt
  * sit longer would mean answering a sender that has already given up. So the head gets
  * [HEAD_TIMEOUT_MS] from promotion, shortened only by whatever of [TOTAL_WAIT_MS] the
  * queue wait already consumed.
  */
 object PairPromptTiming {
     const val HEAD_TIMEOUT_MS = 60_000L
-    const val TOTAL_WAIT_MS = 70_000L
+
+    /** Margin for the reply to reach the sender before its wait ends. */
+    private const val RESPONSE_MARGIN_MS = 5_000L
+
+    /** Derived from the sender's wait, so the two caps cannot drift apart. */
+    const val TOTAL_WAIT_MS = TransferProtocol.PAIR_WAIT_TIMEOUT_MS - RESPONSE_MARGIN_MS
 
     /** Time left to wait for promotion to head before giving up (auto-reject). */
     fun queueWaitMs(arrivedAtMs: Long, nowMs: Long): Long =
