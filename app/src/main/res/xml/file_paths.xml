@@ -3,8 +3,4 @@
     <external-path
         name="external_files"
         path="." />
-    <!-- In-app update: cacheDir/updates/ holds the checked release APK handed to the installer -->
-    <cache-path
-        name="update_apks"
-        path="updates/" />
 </paths>

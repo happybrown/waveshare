@@ -19,7 +19,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import android.app.Dialog
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -29,9 +28,11 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.waveshare.app.R
 import com.waveshare.app.databinding.SheetUpdateBinding
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -40,16 +41,16 @@ import java.util.TimeZone
 /**
  * A newer WaveShare, as the update check found it (UpdateCheck): what it brings, from the
  * release's own notes, and the answers later / skip this version / update. Update fetches and
- * checks the signed APK (UpdateDownload) with its progress here, then asks Android's package
- * installer to open it through FileProvider -- after checking, on Android 8+, that WaveShare
+ * checks the signed APK (UpdateDownload) with its progress here, then installs it through a
+ * PackageInstaller session (UpdateInstaller) -- after checking, on Android 8+, that WaveShare
  * may install unknown apps; when it may not, Settings opens and the install resumes on return.
+ * The installer's answer (confirmation screen, success or failure) goes to UpdateInstallReceiver.
  *
  * Mirrors hush-browser's UpdateSheet, except WaveShare installs through the package installer
  * directly (REQUEST_INSTALL_PACKAGES) instead of saving the file to Downloads first.
  */
 object UpdateSheet {
 
-    private const val APK_MIME = "application/vnd.android.package-archive"
     private const val MAX_SHEET_WIDTH_DP = 560
     private const val MAX_NOTES_HEIGHT_DP = 260
 
@@ -92,6 +93,8 @@ object UpdateSheet {
         lateinit var dialog: Dialog
         var step = Step.READY
         var job: Job? = null
+        var installJob: Job? = null
+        var closed = false
         var file: File? = null
 
         fun resetToReady() {
@@ -156,17 +159,7 @@ object UpdateSheet {
 
         fun openInstaller() {
             val f = file ?: return
-            val uri = try {
-                FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
-            } catch (e: Exception) {
-                showFailed(UpdateDownload.Failure.VERIFY)
-                return
-            }
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, APK_MIME)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val opened = runCatching { activity.startActivity(intent) }.isSuccess
+            if (installJob?.isActive == true) return
             step = Step.INSTALL_READY
             v.progressBox.isVisible = true
             v.progress.isVisible = false
@@ -174,15 +167,31 @@ object UpdateSheet {
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
             v.status.text = activity.getString(R.string.update_ready_install, release.version)
             v.installHint.isVisible = true
-            v.installHint.text = activity.getString(
-                if (opened) R.string.update_install_prompt else R.string.update_failed_install
-            )
+            v.installHint.text = activity.getString(R.string.update_install_preparing)
             v.btnSkip.isVisible = false
             v.btnLater.isEnabled = true
             v.btnLater.text = activity.getString(R.string.update_button_close)
             v.btnPrimary.isVisible = true
-            v.btnPrimary.isEnabled = true
+            v.btnPrimary.isEnabled = false
             v.btnPrimary.text = activity.getString(R.string.update_button_install)
+
+            // Stream the checked APK into a PackageInstaller session off the main thread. The
+            // installer's own answer (confirmation screen, success, failure) is a broadcast to
+            // UpdateInstallReceiver, which opens the confirmation and tells the user the result.
+            installJob = activity.lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    UpdateInstaller.install(activity.applicationContext, f)
+                }
+                installJob = null
+                if (closed || step != Step.INSTALL_READY) return@launch
+                v.btnPrimary.isEnabled = true
+                v.installHint.text = activity.getString(
+                    when (result) {
+                        UpdateInstaller.Result.Committed -> R.string.update_install_prompt
+                        is UpdateInstaller.Result.Failed -> R.string.update_failed_install
+                    }
+                )
+            }
         }
 
         fun onDownloaded(f: File) {
@@ -315,8 +324,11 @@ object UpdateSheet {
             v.root.requestApplyInsets()
         }
         dialog.setOnDismissListener {
+            closed = true
             job?.cancel()
             job = null
+            installJob?.cancel()
+            installJob = null
             activity.lifecycle.removeObserver(watcher)
             // The cache only: a downloaded APK a later check may still use stays until clean().
             if (step == Step.DOWNLOADING || step == Step.FAILED) UpdateDownload.clearCache(activity)

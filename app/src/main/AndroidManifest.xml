@@ -91,6 +91,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- In-app update: receives the package installer's answer to a PackageInstaller session
+             committed by UpdateInstaller (PendingIntent broadcast, so it stays unexported). -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
+
         <!-- Shares raw filesystem entries (Download/Documents scanned with all-files access)
              as content:// URIs so API 24+ never throws FileUriExposedException. -->
         <provider
