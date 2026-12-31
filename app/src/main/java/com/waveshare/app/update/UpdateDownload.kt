@@ -18,7 +18,7 @@ import java.security.MessageDigest
  * A newer WaveShare fetched by the app for the user to install (like hush-browser's updater):
  * its signed release APK streamed over HTTPS from GitHub into the app's cache
  * (`cacheDir/updates/`), checked, and only then renamed from `.part` to `.apk` so the package
- * installer can open it through FileProvider (`update_apks`).
+ * installer session (UpdateInstaller) only ever sees a complete, checked APK.
  *
  * Nothing is handed to the installer unless all of these hold: the download stayed on GitHub's
  * HTTPS hosts, is exactly the size the release names, its SHA-256 matches the release's
