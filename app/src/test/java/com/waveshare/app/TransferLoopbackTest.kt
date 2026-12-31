@@ -2,6 +2,7 @@ package com.waveshare.app
 
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProtocol
+import com.waveshare.app.transfer.TransferServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,7 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -46,6 +48,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -109,6 +112,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -156,6 +160,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -249,6 +254,113 @@ class TransferLoopbackTest {
         tempDir.deleteRecursively()
     }
 
+    @Test
+    fun senderSasGateAbortsBeforePairRequest() {
+        val tempDir = Files.createTempDirectory("waveshare-sasgate-").toFile()
+        val payload = "hello".toByteArray()
+        val meta = FileItemMeta(
+            name = "gate.txt",
+            size = payload.size.toLong(),
+            sha256 = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        )
+        val receiverPrompted = AtomicReference(false)
+        val confirmName = AtomicReference("")
+        val confirmSas = AtomicReference("")
+
+        val serverSocket = ServerSocket(0)
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                runCatching {
+                    TransferProtocol.handleIncomingConnection(
+                        socket = ss.accept(),
+                        receiverName = "Tab A6",
+                        stagingDir = tempDir,
+                        onPairRequest = {
+                            receiverPrompted.set(true)
+                            true
+                        }
+                    )
+                }.getOrDefault(false)
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = serverSocket.localPort,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            onConfirmSas = { receiverName, sas ->
+                confirmName.set(receiverName)
+                confirmSas.set(sas)
+                false // user says the code does not match
+            }
+        )
+
+        assertFalse(sentOk)
+        assertEquals("Tab A6", confirmName.get())
+        assertEquals(6, confirmSas.get().length)
+        assertFalse("receiver must never be prompted", receiverPrompted.get())
+        assertFalse(recvFuture.get())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun serverStopClosesConnectedClients() {
+        val tempDir = Files.createTempDirectory("waveshare-stop-").toFile()
+        // TransferServer does not expose its bound port, so bind a probe to pick a free
+        // port first, then hand that port to the server.
+        val probe = ServerSocket(0)
+        val port = probe.localPort
+        probe.close()
+        val bound = TransferServer(
+            port = port,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
+            onProgress = {}
+        )
+        val exec = Executors.newSingleThreadExecutor()
+        val loop = exec.submit { bound.startLoop() }
+        Thread.sleep(300)
+
+        val client = Socket("127.0.0.1", port)
+        client.soTimeout = 5_000
+        Thread.sleep(300) // handler thread is parked reading HELLO
+
+        bound.stop()
+        // The server closed our socket: reading gives EOF instead of hanging.
+        assertEquals(-1, client.getInputStream().read())
+        client.close()
+        loop.get()
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun serverBindFailureIsReported() {
+        val tempDir = Files.createTempDirectory("waveshare-bind-").toFile()
+        val blocker = ServerSocket(0)
+        val error = AtomicReference<Throwable?>(null)
+        val server = TransferServer(
+            port = blocker.localPort,
+            receiverNameProvider = { "Tab A6" },
+            stagingDirProvider = { tempDir },
+            onPairRequest = { true },
+            onCommitFile = { _, _, _ -> false },
+            onFileCommitted = { _, _ -> },
+            onProgress = {},
+            onError = { error.set(it) }
+        )
+        server.startLoop() // bind fails: must report and return, not throw or hang
+        assertTrue(error.get() != null)
+        blocker.close()
+        tempDir.deleteRecursively()
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun decodeB64RejectsInvalidChars() {
         TransferProtocol.decodeB64("!!!!")
@@ -287,6 +399,7 @@ class TransferLoopbackTest {
                         val dest = File(tempDir, safeName)
                         assertTrue(staged.renameTo(dest))
                         committed.set(dest)
+                        false
                     }
                 )
             }
@@ -302,6 +415,49 @@ class TransferLoopbackTest {
         assertTrue(sentOk)
         assertTrue(recvFuture.get())
         assertArrayEquals(payload, committed.get()!!.readBytes())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun commitFallbackIsReportedForThatFile() {
+        val tempDir = Files.createTempDirectory("waveshare-fallback-").toFile()
+        val payload = ByteArray(10_000) { i -> ((i * 17) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "fallback.bin", size = payload.size.toLong(), sha256 = sha)
+
+        // The commit reports a fallback for this file; the completion callback must
+        // receive that same per-file flag, not a service-wide one another receive set.
+        val committedFellBack = AtomicReference<Boolean?>(null)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true },
+                    onCommitFile = { staged, safeName, _ ->
+                        assertTrue(staged.renameTo(File(tempDir, safeName)))
+                        true
+                    },
+                    onFileCommitted = { _, fellBack -> committedFellBack.set(fellBack) }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = "Phone",
+            files = listOf(meta to { ByteArrayInputStream(payload) })
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get())
+        assertEquals(true, committedFellBack.get())
         exec.shutdownNow()
         tempDir.deleteRecursively()
     }

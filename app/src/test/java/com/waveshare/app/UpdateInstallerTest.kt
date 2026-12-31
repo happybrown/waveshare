@@ -4,10 +4,23 @@ import android.app.PendingIntent
 import android.content.pm.PackageInstaller
 import com.waveshare.app.update.UpdateInstaller
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateInstallerTest {
+
+    // ---- One install session at a time ----
+
+    @Test
+    fun installGateAdmitsOneAtATime() {
+        val gate = UpdateInstaller.InstallGate()
+        assertTrue(gate.tryAcquire())
+        assertFalse("second concurrent install is refused", gate.tryAcquire())
+        gate.release()
+        assertTrue("after release the next install may proceed", gate.tryAcquire())
+        gate.release()
+    }
 
     // ---- PendingIntent flags for the installer's answer (API 22~35) ----
 

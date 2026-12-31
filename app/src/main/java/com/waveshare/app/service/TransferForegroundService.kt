@@ -19,6 +19,8 @@ import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.storage.CollisionPolicy
 import com.waveshare.app.storage.StorageAdapter
 import com.waveshare.app.transfer.IncomingPairRequest
+import com.waveshare.app.transfer.PairPromptGate
+import com.waveshare.app.transfer.PairPromptTiming
 import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
 import com.waveshare.app.transfer.TransferServer
@@ -37,17 +39,27 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicLong
 
 data class PendingPairPrompt(
     val id: Long,
     val request: IncomingPairRequest,
-    val decision: CompletableDeferred<Boolean>
-)
+    val decision: CompletableDeferred<Boolean>,
+    /** Completed when this prompt reaches the head of the queue and is shown. */
+    val headSignal: CompletableDeferred<Unit> = CompletableDeferred()
+) {
+    /**
+     * When it became head; the decision timer runs from here, not from arrival.
+     * Outside the constructor so mutating it does not change equals/hashCode.
+     */
+    @Volatile var becameHeadAtMs: Long = 0L
+}
 
 /**
  * Foreground service keeping TCP receiver alive with WifiLock + WakeLock (API 22~35).
  * - Commits verified files into the user's persisted SAF tree URI (or Download/WaveShare fallback).
- * - Enforces a 60s timeout on incoming pair prompts so the accept loop never deadlocks.
+ * - Pair prompts time out 60s after reaching the head of the queue (total wait capped),
+ *   so the accept loop never deadlocks and queued prompts are not starved.
  */
 class TransferForegroundService : Service() {
 
@@ -56,7 +68,15 @@ class TransferForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var storage: StorageAdapter
-    private var promptSeq = 1L
+
+    // Prompt ids come from several handler threads at once; a plain counter could hand
+    // two prompts the same id and confuse the dialog tracking in MainActivity.
+    private val promptSeq = AtomicLong(1L)
+
+    // Waiting pair prompts, shown one at a time (head first). A single StateFlow slot used
+    // to be overwritten by the next sender, orphaning the first prompt until its timeout.
+    private val promptQueue = ArrayDeque<PendingPairPrompt>()
+    private val promptGate = PairPromptGate()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,6 +101,12 @@ class TransferForegroundService : Service() {
     /** Idle notification line: the name other devices see + the listening port. */
     private fun waitingText(): String =
         "${AppPreferences.effectiveDisplayName(this)} · 수신 대기 중 (:${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT})"
+
+    /** Notification line for the prompt currently shown (head of the queue only). */
+    private fun showPairNotification(prompt: PendingPairPrompt) {
+        val req = prompt.request
+        updateNotification("${req.senderName} · 확인 코드 ${req.sasCode} (수락 대기)", 0, true)
+    }
 
     private fun savedTreeUri(): Uri? {
         val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FOLDER_URI, null)
@@ -111,17 +137,68 @@ class TransferForegroundService : Service() {
                     updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
                     return@TransferServer false
                 }
-                val deferred = CompletableDeferred<Boolean>()
-                val prompt = PendingPairPrompt(id = promptSeq++, request = req, decision = deferred)
-                _pendingPair.value = prompt
-                updateNotification("${req.senderName} · 확인 코드 ${req.sasCode} (수락 대기)", 0, true)
-
-                // Never block the accept loop forever if the screen is off or Activity is destroyed.
-                val accepted = runBlocking {
-                    withTimeoutOrNull(PAIR_PROMPT_TIMEOUT_MS) { deferred.await() } ?: false
+                // One prompt per sender, a bounded queue, and a cooldown after a rejection:
+                // a flooding peer is auto-rejected instead of stacking dialogs or evicting
+                // another sender's waiting prompt.
+                if (!promptGate.tryEnter(req.senderAddress, System.currentTimeMillis())) {
+                    return@TransferServer false
                 }
-                if (_pendingPair.value?.id == prompt.id) {
-                    _pendingPair.value = null
+                val arrivedAtMs = System.currentTimeMillis()
+                val prompt = PendingPairPrompt(
+                    id = promptSeq.getAndIncrement(),
+                    request = req,
+                    decision = CompletableDeferred()
+                )
+                var accepted = false
+                try {
+                    val isHead = synchronized(promptQueue) {
+                        promptQueue.addLast(prompt)
+                        _pendingPair.value = promptQueue.firstOrNull()
+                        (promptQueue.firstOrNull() === prompt).also { head ->
+                            if (head) {
+                                prompt.becameHeadAtMs = arrivedAtMs
+                                prompt.headSignal.complete(Unit)
+                            }
+                        }
+                    }
+                    // Only the head prompt owns the notification: a queued request must not
+                    // overwrite the SAS code the dialog is showing for the head.
+                    if (isHead) showPairNotification(prompt)
+
+                    // The decision timer starts at promotion to head, so a prompt queued
+                    // behind another does not expire right after appearing. The total wait
+                    // is capped (PairPromptTiming) because the sender gives up after 75s.
+                    accepted = runBlocking {
+                        val promoted = withTimeoutOrNull(
+                            PairPromptTiming.queueWaitMs(arrivedAtMs, System.currentTimeMillis())
+                        ) { prompt.headSignal.await(); true } ?: false
+                        if (!promoted) {
+                            false
+                        } else {
+                            val waitMs = PairPromptTiming.headWaitMs(arrivedAtMs, prompt.becameHeadAtMs)
+                            if (waitMs <= 0L) {
+                                false
+                            } else {
+                                withTimeoutOrNull(waitMs) { prompt.decision.await() } ?: false
+                            }
+                        }
+                    }
+                } finally {
+                    // Whatever happened above, the queue entry and the gate slot are released
+                    // and the next prompt is promoted (its timer and notification start now).
+                    val newHead = synchronized(promptQueue) {
+                        promptQueue.remove(prompt)
+                        _pendingPair.value = promptQueue.firstOrNull()
+                        promptQueue.firstOrNull()
+                    }
+                    if (newHead != null && !newHead.headSignal.isCompleted) {
+                        newHead.becameHeadAtMs = System.currentTimeMillis()
+                        newHead.headSignal.complete(Unit)
+                        showPairNotification(newHead)
+                    } else if (newHead == null && !accepted) {
+                        updateNotification(waitingText(), 0, false)
+                    }
+                    promptGate.exit(req.senderAddress, accepted, System.currentTimeMillis())
                 }
                 accepted
             },
@@ -129,15 +206,32 @@ class TransferForegroundService : Service() {
                 val treeUri = savedTreeUri()
                 val committedToSaf = treeUri != null && commitToSaf(treeUri, stagedFile, safeName, mimeType)
                 if (!committedToSaf) {
+                    // The chosen folder failed (permission revoked, provider error, ...):
+                    // the file still lands in Download/WaveShare. Returned per file so the
+                    // completion notice names the right file even under concurrent receives.
                     val dest = TransferProtocol.uniqueFile(defaultDownloadDir(), safeName)
                     if (!stagedFile.renameTo(dest)) {
-                        stagedFile.copyTo(dest, overwrite = true)
+                        try {
+                            stagedFile.copyTo(dest, overwrite = true)
+                            check(dest.length() == stagedFile.length()) { "Fallback copy truncated" }
+                        } catch (e: Exception) {
+                            // No partial file left behind; the verified .part stays staged so
+                            // a retry can commit again without re-uploading.
+                            runCatching { dest.delete() }
+                            throw e
+                        }
                         stagedFile.delete()
                     }
                 }
+                !committedToSaf && treeUri != null
             },
-            onFileCommitted = { file ->
-                updateNotification("저장 완료: ${file.name}", 100, false)
+            onFileCommitted = { file, fellBack ->
+                val notice = if (fellBack) {
+                    "선택한 폴더에 저장하지 못해 Download/WaveShare에 저장 완료: ${file.name}"
+                } else {
+                    "저장 완료: ${file.name}"
+                }
+                updateNotification(notice, 100, false)
                 runCatching {
                     com.waveshare.app.storage.TransferHistoryStore(applicationContext).add(
                         com.waveshare.app.storage.TransferRecord(
@@ -158,6 +252,18 @@ class TransferForegroundService : Service() {
                     ((progress.transferredBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
                 } else 0
                 updateNotification(progress.statusText, pct, progress.active)
+                if (!progress.active && !AppPreferences.isSharingEnabled(this)) {
+                    // Sharing was switched off mid-transfer: the transfer was allowed to
+                    // finish, and the service now cleans itself up instead of lingering.
+                    stopSelf()
+                }
+            },
+            onError = { error ->
+                // e.g. the transfer port is already bound: say so instead of looking ready.
+                val text = "수신 포트를 열지 못했어요 (${UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT}) · " +
+                    "공유를 껐다 켜 보세요"
+                _progress.value = TransferProgress(false, "RECV", "", 0, 0, 0, text)
+                updateNotification(text, 0, false)
             }
         )
         server = srv
@@ -165,20 +271,32 @@ class TransferForegroundService : Service() {
     }
 
     private fun commitToSaf(treeUri: Uri, stagedFile: File, safeName: String, mimeType: String): Boolean {
-        return runCatching {
+        var created: DocumentFile? = null
+        return try {
             val dir = DocumentFile.fromTreeUri(this, treeUri) ?: return false
             val targetName = storage.resolveTargetName(treeUri, safeName, CollisionPolicy.AUTO_RENAME)
                 ?: return false
             val doc = dir.createFile(mimeType, targetName) ?: return false
-            val out = contentResolver.openOutputStream(doc.uri, "w") ?: return false
+            created = doc
+            val out = contentResolver.openOutputStream(doc.uri, "w") ?: run {
+                runCatching { doc.delete() }
+                return false
+            }
+            var copied = 0L
             out.use { os ->
                 FileInputStream(stagedFile).use { fis ->
-                    fis.copyTo(os, 64 * 1024)
+                    copied = fis.copyTo(os, 64 * 1024)
                 }
             }
+            check(copied == stagedFile.length()) { "SAF copy truncated: $copied/${stagedFile.length()}" }
             stagedFile.delete()
             true
-        }.getOrDefault(false)
+        } catch (e: Exception) {
+            // A half-copied document must not stay behind looking like the received file;
+            // the caller falls back to Download/WaveShare with the staged file intact.
+            created?.let { runCatching { it.delete() } }
+            false
+        }
     }
 
     private fun acquireLocks() {
@@ -243,7 +361,15 @@ class TransferForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        _pendingPair.value?.decision?.complete(false)
+        // Every queued prompt is rejected, not just the one on screen, so no handler
+        // thread waits out its 60s timeout after the service is gone.
+        synchronized(promptQueue) {
+            promptQueue.forEach {
+                it.decision.complete(false)
+                it.headSignal.complete(Unit)
+            }
+            promptQueue.clear()
+        }
         _pendingPair.value = null
         server?.stop()
         server = null
@@ -262,7 +388,6 @@ class TransferForegroundService : Service() {
         private const val ACTION_REFRESH_NAME = "com.waveshare.app.action.REFRESH_NAME"
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001
-        private const val PAIR_PROMPT_TIMEOUT_MS = 60_000L
         private const val WAKELOCK_TIMEOUT_MS = 30 * 60 * 1000L
 
         private val _pendingPair = MutableStateFlow<PendingPairPrompt?>(null)

@@ -55,7 +55,11 @@ class UpdateDownload(private val context: Context) {
                 return@withContext null to Failure.DOWNLOAD
             }
 
-            val part = File(folder, "${apk.name}.part")
+            // Defense in depth behind UpdateCheck's asset-name whitelist: the APK name is
+            // release-controlled text and must resolve to a file directly inside the cache
+            // folder, never outside it.
+            val part = fileInDir(folder, "${apk.name}.part")
+                ?: return@withContext null to Failure.DOWNLOAD
             val main = Handler(Looper.getMainLooper())
             var reported = 0L
             val digest = stream(apk.url, apk.size, part, { isActive }) { read ->
@@ -79,7 +83,10 @@ class UpdateDownload(private val context: Context) {
             }
 
             // Atomic rename: the installer only ever sees a complete, checked .apk.
-            val target = File(folder, apk.name)
+            val target = fileInDir(folder, apk.name) ?: run {
+                part.delete()
+                return@withContext null to Failure.VERIFY
+            }
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) {
                 val copied = runCatching {
@@ -218,6 +225,19 @@ class UpdateDownload(private val context: Context) {
 
         /** Where an update's APK waits while it is fetched and checked: the cache, never shared. */
         fun dir(context: Context): File = File(context.cacheDir, DIR_NAME)
+
+        /**
+         * [name] as a file directly inside [dir], or null when it would escape: the name
+         * must pass [UpdateCheck.isSafeAssetName] (allowing the `.part` suffix) and its
+         * canonical parent must be [dir]'s canonical path.
+         */
+        internal fun fileInDir(dir: File, name: String): File? {
+            if (!UpdateCheck.isSafeAssetName(name.removeSuffix(".part"))) return null
+            val file = File(dir, name)
+            val parent = runCatching { file.canonicalFile.parentFile }.getOrNull() ?: return null
+            val root = runCatching { dir.canonicalFile }.getOrNull() ?: return null
+            return if (parent == root) file else null
+        }
 
         /** Empties the cache folder (cancelled check, failed download, closed sheet). */
         fun clearCache(context: Context) {

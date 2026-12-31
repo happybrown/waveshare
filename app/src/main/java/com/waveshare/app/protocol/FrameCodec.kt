@@ -80,23 +80,68 @@ object FrameCodec {
     }
 
     /**
+     * Cap on a sanitized name in UTF-8 bytes. Filesystems limit one name to 255 bytes, and
+     * the receiver wraps the name further (`.<name>.<sha-tag>.part.meta`, `name (999).ext`
+     * on collision), so the name itself stays well under the limit. Counting characters
+     * instead would let a 180-character Korean name reach 540 bytes and fail to save.
+     */
+    internal const val MAX_NAME_BYTES = 200
+
+    /**
      * Prevents path traversal (../, absolute paths, control chars) on incoming filenames.
+     * Also strips bidi/format controls that can disguise the real extension, drops trailing
+     * dots/spaces (some filesystems and SAF providers mangle them), and truncates by UTF-8
+     * bytes -- never splitting a multi-byte character -- keeping a short extension.
      */
     fun sanitizeFileName(rawName: String): String {
         val base = rawName
             .replace('\\', '/')
             .substringAfterLast('/')
-            .replace(Regex("[\\x00-\\x1F\\x7F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
+            .replace(
+                Regex(
+                    "[\\x00-\\x1F\\x7F\\u00AD\\u061C\\u180E\\u200B-\\u200F" +
+                        "\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]"
+                ),
+                ""
+            )
             .replace(Regex("[:*?\"<>|]"), "_")
             .trim()
-        val cleaned = base.trimStart('.')
+        val cleaned = base.trimStart('.', ' ').trimEnd('.', ' ')
         if (cleaned.isEmpty()) {
             return "file_${System.currentTimeMillis()}"
         }
-        if (cleaned.length <= 180) return cleaned
+        if (cleaned.toByteArray(Charsets.UTF_8).size <= MAX_NAME_BYTES) return cleaned
         val dot = cleaned.lastIndexOf('.')
-        val ext = if (dot > 0) cleaned.substring(dot).take(16) else ""
-        return cleaned.take(180 - ext.length) + ext
+        val ext = if (dot > 0) {
+            cleaned.substring(dot).takeIf {
+                it.length > 1 && it.toByteArray(Charsets.UTF_8).size <= 16
+            } ?: ""
+        } else ""
+        val stem = if (ext.isEmpty()) cleaned else cleaned.substring(0, dot)
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        return truncateUtf8(stem, MAX_NAME_BYTES - extBytes).trimEnd('.', ' ') + ext
+    }
+
+    /** [value] cut to at most [maxBytes] UTF-8 bytes, never splitting a code point. */
+    internal fun truncateUtf8(value: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val out = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < value.length) {
+            val cp = value.codePointAt(i)
+            val cpBytes = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (used + cpBytes > maxBytes) break
+            out.appendCodePoint(cp)
+            used += cpBytes
+            i += Character.charCount(cp)
+        }
+        return out.toString()
     }
 
     fun isPotentiallyDangerousFile(fileName: String): Boolean {

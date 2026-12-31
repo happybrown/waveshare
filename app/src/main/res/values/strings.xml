@@ -73,6 +73,9 @@
     <string name="dialog_pair_more_files">\n• 외 %1$d개</string>
     <string name="dialog_pair_reject">거절</string>
     <string name="dialog_pair_accept">받기</string>
+    <string name="dialog_send_sas_title">보내기 전 확인</string>
+    <string name="dialog_send_sas_message">받는 기기: %1$s (%2$s)\n확인 숫자: %3$s\n파일 %4$d개 (%5$s MB)\n\n받는 기기 화면의 확인 숫자와 같은지 확인해 주세요. 다르면 취소하세요.</string>
+    <string name="dialog_send_sas_confirm">숫자 같음 · 보내기</string>
     <string name="dialog_exit_title">WaveShare 종료</string>
     <string name="dialog_exit_message">앱을 완전히 종료할까요? 파일 받기도 함께 멈춰요.</string>
     <string name="dialog_exit_confirm">완전 종료</string>

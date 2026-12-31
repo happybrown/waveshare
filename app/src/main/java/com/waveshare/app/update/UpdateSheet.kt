@@ -28,8 +28,11 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.waveshare.app.R
 import com.waveshare.app.databinding.SheetUpdateBinding
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,6 +53,13 @@ import java.util.TimeZone
  * directly (REQUEST_INSTALL_PACKAGES) instead of saving the file to Downloads first.
  */
 object UpdateSheet {
+
+    /**
+     * Process scope for the install session: rotation recreates the activity (and its
+     * lifecycleScope) but must not cancel an install already streaming; only dismissing
+     * the sheet explicitly cancels it (see the dismiss listener).
+     */
+    private val installScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private const val MAX_SHEET_WIDTH_DP = 560
     private const val MAX_NOTES_HEIGHT_DP = 260
@@ -178,13 +188,20 @@ object UpdateSheet {
             // Stream the checked APK into a PackageInstaller session off the main thread. The
             // installer's own answer (confirmation screen, success, failure) is a broadcast to
             // UpdateInstallReceiver, which opens the confirmation and tells the user the result.
-            installJob = activity.lifecycleScope.launch {
+            installJob = installScope.launch {
+                // Dismissing the sheet (not rotating) cancels this job; the installer polls it per chunk
+                // and before commit, abandoning the session instead of installing anyway.
+                val self = currentCoroutineContext()[Job]
                 val result = withContext(Dispatchers.IO) {
-                    UpdateInstaller.install(activity.applicationContext, f)
+                    UpdateInstaller.install(activity.applicationContext, f) {
+                        self?.isCancelled == true
+                    }
                 }
                 installJob = null
                 if (closed || step != Step.INSTALL_READY) return@launch
-                v.btnPrimary.isEnabled = true
+                // Committed: keep the button disabled so a second tap cannot start another
+                // session while the installer is answering. Only a failure may retry.
+                v.btnPrimary.isEnabled = result is UpdateInstaller.Result.Failed
                 v.installHint.text = activity.getString(
                     when (result) {
                         UpdateInstaller.Result.Committed -> R.string.update_install_prompt
@@ -327,8 +344,12 @@ object UpdateSheet {
             closed = true
             job?.cancel()
             job = null
-            installJob?.cancel()
-            installJob = null
+            // Rotation dismisses the sheet too, but the install runs in a process scope
+            // and should finish; only an explicit dismiss cancels it.
+            if (!activity.isChangingConfigurations) {
+                installJob?.cancel()
+                installJob = null
+            }
             activity.lifecycle.removeObserver(watcher)
             // The cache only: a downloaded APK a later check may still use stays until clean().
             if (step == Step.DOWNLOADING || step == Step.FAILED) UpdateDownload.clearCache(activity)
