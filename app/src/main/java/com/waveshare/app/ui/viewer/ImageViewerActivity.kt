@@ -720,7 +720,9 @@ class ImageViewerActivity : AppCompatActivity() {
 
     private fun decodeForEdit(item: ViewerItem, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openItemStream(item)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+        // decodeStream returns null when it only measures bounds, so check the stream itself.
+        val boundsStream = openItemStream(item) ?: return null
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val budget = if (DeviceTier.isLowRamTier(this)) 12L * 1024 * 1024 else 32L * 1024 * 1024
         val sample = ImageSampling.chooseSample(bounds.outWidth, bounds.outHeight, maxDim, budget)

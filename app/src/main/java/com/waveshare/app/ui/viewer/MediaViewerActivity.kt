@@ -31,6 +31,7 @@ import androidx.media3.ui.PlayerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.util.concurrent.ListenableFuture
 import com.waveshare.app.R
+import com.waveshare.app.viewer.MediaOpenTarget
 import com.waveshare.app.viewer.ViewerItem
 import com.waveshare.app.viewer.ViewerKind
 import com.waveshare.app.viewer.ViewerLauncher
@@ -229,7 +230,7 @@ class MediaViewerActivity : AppCompatActivity() {
         }
         return MediaItem.Builder()
             .setUri(data)
-            .setMediaId(item.uri.toString() + "|" + item.name)
+            .setMediaId(MediaOpenTarget.encode(item))
             .apply { if (item.mime != null) setMimeType(item.mime) }
             .build()
     }

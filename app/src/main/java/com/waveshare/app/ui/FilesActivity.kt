@@ -1882,9 +1882,9 @@ class FilesActivity : AppCompatActivity() {
         }
         if (FileNames.categoryOf(entry.name, entry.mime) != "image") return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(entry.uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
+        // decodeStream returns null when it only measures bounds, so check the stream itself.
+        val boundsStream = contentResolver.openInputStream(entry.uri) ?: return null
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= 192 &&
             bounds.outHeight / (sample * 2) >= 192
