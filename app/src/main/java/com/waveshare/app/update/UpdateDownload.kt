@@ -30,8 +30,20 @@ import java.security.MessageDigest
  */
 class UpdateDownload(private val context: Context) {
 
-    /** Why an update could not be prepared for install. */
-    enum class Failure { DOWNLOAD, VERIFY }
+    /** Why an update could not be prepared for install, told apart for the user. */
+    enum class Failure {
+        DOWNLOAD,
+        /** The release published no SHA-256, so the bytes cannot be checked. */
+        CHECKSUM_MISSING,
+        /** The downloaded bytes do not match the release's SHA-256. */
+        CHECKSUM_MISMATCH,
+        /** The archive is not signed by the running app's key. */
+        SIGNATURE_MISMATCH,
+        /** The archive could not be read as this app's package at all. */
+        APK_UNREADABLE,
+        /** The archive is not newer than the running version. */
+        NOT_NEWER
+    }
 
     /**
      * Downloads [release]'s APK into the cache and checks it, reporting [onProgress] (bytes so
@@ -79,41 +91,58 @@ class UpdateDownload(private val context: Context) {
             }
         }
 
-    /** Whether [file] is this package, newer than the running version, signed by its key. */
-    private fun isUpdateForThisApp(file: File): Boolean {
+    /**
+     * Null when [file] is this package, newer than the running version, signed by its
+     * key; otherwise the reason it is not.
+     */
+    private fun isUpdateForThisApp(file: File): Failure? {
         val pm = context.packageManager
+        // GET_SIGNATURES must ride along on API 28+: on Android 13,
+        // getPackageArchiveInfo with only GET_SIGNING_CERTIFICATES returns a null
+        // signingInfo (issuetracker 243324820), which made every genuine update look
+        // like a signature mismatch.
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+            PackageManager.GET_SIGNING_CERTIFICATES or
+                @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
         } else {
             @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
         }
-        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: return false
-        if (archive.packageName != context.packageName) return false
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: return Failure.APK_UNREADABLE
+        if (archive.packageName != context.packageName) return Failure.APK_UNREADABLE
         val installed = try {
             pm.getPackageInfo(context.packageName, flags)
         } catch (e: PackageManager.NameNotFoundException) {
-            return false
+            return Failure.APK_UNREADABLE
         }
-        if (versionCode(archive) <= versionCode(installed)) return false
+        if (versionCode(archive) <= versionCode(installed)) return Failure.NOT_NEWER
         val theirs = signers(archive)
+        if (theirs.isEmpty()) return Failure.APK_UNREADABLE
         // Signed by the key this one is, or by one it was rotated to from this one's.
-        return theirs.isNotEmpty() && theirs.intersect(signers(installed)).isNotEmpty()
+        return if (theirs.intersect(signers(installed)).isNotEmpty()) null
+        else Failure.SIGNATURE_MISMATCH
     }
 
     private fun versionCode(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
         else @Suppress("DEPRECATION") info.versionCode.toLong()
 
-    /** The SHA-256 of each certificate [info] is signed with, its rotation history included. */
+    /**
+     * The SHA-256 of each certificate [info] is signed with. Current signers, rotation
+     * history and the legacy signatures array are unioned: any one source may come back
+     * empty depending on the Android version and the flags the info was read with.
+     */
     private fun signers(info: PackageInfo): Set<String> {
-        val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val s = info.signingInfo ?: return emptySet()
-            if (s.hasMultipleSigners()) s.apkContentsSigners else s.signingCertificateHistory
-        } else {
-            @Suppress("DEPRECATION") info.signatures
-        } ?: return emptySet()
-        val sha = MessageDigest.getInstance("SHA-256")
-        return certs.map { hex(sha.digest(it.toByteArray())) }.toSet()
+        val certs = mutableListOf<ByteArray>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.let { s ->
+                s.apkContentsSigners?.forEach { certs += it.toByteArray() }
+                s.signingCertificateHistory?.forEach { certs += it.toByteArray() }
+            }
+        }
+        @Suppress("DEPRECATION")
+        info.signatures?.forEach { certs += it.toByteArray() }
+        return signerHashes(certs)
     }
 
     companion object {
@@ -162,5 +191,11 @@ class UpdateDownload(private val context: Context) {
         }
 
         fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+        /** SHA-256 hex of each certificate's bytes, duplicates removed. */
+        internal fun signerHashes(certs: List<ByteArray>): Set<String> {
+            val sha = MessageDigest.getInstance("SHA-256")
+            return certs.map { hex(sha.digest(it)) }.toSet()
+        }
     }
 }
