@@ -174,7 +174,11 @@ object UpdateSheet {
         fun showFailed(failure: UpdateDownload.Failure?) {
             step = Step.FAILED
             val message = when (failure) {
-                UpdateDownload.Failure.VERIFY -> R.string.update_failed_verify
+                UpdateDownload.Failure.CHECKSUM_MISSING -> R.string.update_failed_checksum_missing
+                UpdateDownload.Failure.CHECKSUM_MISMATCH -> R.string.update_failed_checksum_mismatch
+                UpdateDownload.Failure.SIGNATURE_MISMATCH -> R.string.update_failed_signature
+                UpdateDownload.Failure.APK_UNREADABLE -> R.string.update_failed_apk_unreadable
+                UpdateDownload.Failure.NOT_NEWER -> R.string.update_failed_not_newer
                 else -> R.string.update_failed_download
             }
             v.progressBox.isVisible = true

@@ -72,7 +72,7 @@ class UpdateDownloadTest {
         // What UpdateDownload.download() resolves and hands the fetcher: the asset's digest.
         expected: String? = apk.sha256,
         active: () -> Boolean = { true },
-        isUpdateForThisApp: (File) -> Boolean = { true },
+        isUpdateForThisApp: (File) -> UpdateDownload.Failure? = { null },
         allowed: (String) -> Boolean = loopbackAllowed(),
     ): UpdateFetcher.Outcome = UpdateFetcher.fetch(
         apk = apk,
@@ -197,11 +197,11 @@ class UpdateDownloadTest {
     // ---- SHA-256 ----
 
     @Test
-    fun sha256MismatchIsVerifyFailure() {
+    fun sha256MismatchIsChecksumMismatchFailure() {
         server.on("/apk", { s -> server.ok(s, payload) })
         val wrong = "0".repeat(64)
         val outcome = fetch(apk(server.url("/apk"), sha = wrong))
-        assertFailed(UpdateDownload.Failure.VERIFY, outcome)
+        assertFailed(UpdateDownload.Failure.CHECKSUM_MISMATCH, outcome)
         assertEquals("a mismatched file must not stay in the cache", emptyList<String>(), filesInFolder())
     }
 
@@ -216,7 +216,7 @@ class UpdateDownloadTest {
     fun releaseWithoutPublishedSha256FailsClosed() {
         server.on("/apk", { s -> server.ok(s, payload) })
         val outcome = fetch(apk(server.url("/apk"), sha = null))
-        assertFailed(UpdateDownload.Failure.VERIFY, outcome)
+        assertFailed(UpdateDownload.Failure.CHECKSUM_MISSING, outcome)
         assertEquals(emptyList<String>(), filesInFolder())
         assertEquals("nothing is even downloaded without a checksum", 0, server.hits("/apk"))
     }
@@ -224,10 +224,13 @@ class UpdateDownloadTest {
     // ---- Archive / package check ----
 
     @Test
-    fun archiveRejectedByPackageCheckIsVerifyFailure() {
+    fun archiveRejectedByPackageCheckKeepsItsReason() {
         server.on("/apk", { s -> server.ok(s, payload) })
-        val outcome = fetch(apk(server.url("/apk")), isUpdateForThisApp = { false })
-        assertFailed(UpdateDownload.Failure.VERIFY, outcome)
+        val outcome = fetch(
+            apk(server.url("/apk")),
+            isUpdateForThisApp = { UpdateDownload.Failure.SIGNATURE_MISMATCH }
+        )
+        assertFailed(UpdateDownload.Failure.SIGNATURE_MISMATCH, outcome)
         assertEquals(emptyList<String>(), filesInFolder())
     }
 
@@ -354,5 +357,15 @@ class UpdateDownloadTest {
             running = false
             runCatching { socket.close() }
         }
+    }
+
+    @Test
+    fun signerHashesDeduplicatesAndHashes() {
+        val a = byteArrayOf(1, 2, 3)
+        val b = byteArrayOf(4, 5, 6)
+        val hashes = UpdateDownload.signerHashes(listOf(a, b, a.copyOf()))
+        assertEquals(2, hashes.size)
+        assertTrue(hashes.all { it.length == 64 })
+        assertEquals(emptySet<String>(), UpdateDownload.signerHashes(emptyList()))
     }
 }

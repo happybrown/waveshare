@@ -12,7 +12,7 @@ import java.security.MessageDigest
  * Nothing becomes a finished `.apk` unless: the release published a SHA-256 and the bytes
  * match it, the download stayed on addresses [allowedUrl] accepts (GitHub's HTTPS hosts in the
  * app), is exactly the size the release names, and [isUpdateForThisApp] accepts the archive.
- * A missing published checksum fails closed as [UpdateDownload.Failure.VERIFY]: bytes that
+ * A missing published checksum fails closed as [UpdateDownload.Failure.CHECKSUM_MISSING]: bytes that
  * cannot be checked are never handed to the installer.
  */
 internal object UpdateFetcher {
@@ -37,7 +37,8 @@ internal object UpdateFetcher {
      *
      * [expectedSha256] is the SHA-256 the release publishes for the file; null fails closed.
      * [active] is polled per chunk: false cancels the download and leaves nothing behind.
-     * [isUpdateForThisApp] checks the archive itself (package, version, signing key); it is a
+     * [isUpdateForThisApp] checks the archive itself (package, version, signing key) and
+     * returns null to accept or the failure reason; it is a
      * parameter because that check needs the device's PackageManager.
      */
     fun fetch(
@@ -46,11 +47,11 @@ internal object UpdateFetcher {
         folder: File,
         active: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
-        isUpdateForThisApp: (File) -> Boolean,
+        isUpdateForThisApp: (File) -> UpdateDownload.Failure?,
         allowedUrl: (String) -> Boolean = { UpdateHttp.isAllowedUrl(it) },
     ): Outcome {
         // Fail closed: without the release's published SHA-256 the bytes cannot be checked.
-        if (expectedSha256 == null) return Outcome.Failed(UpdateDownload.Failure.VERIFY)
+        if (expectedSha256 == null) return Outcome.Failed(UpdateDownload.Failure.CHECKSUM_MISSING)
 
         // Defense in depth behind UpdateCheck's asset-name whitelist: the APK name is
         // release-controlled text and must resolve to a file directly inside the cache
@@ -66,17 +67,17 @@ internal object UpdateFetcher {
         }
         if (!UpdateDownload.hex(digest).equals(expectedSha256, ignoreCase = true)) {
             part.delete()
-            return Outcome.Failed(UpdateDownload.Failure.VERIFY)
+            return Outcome.Failed(UpdateDownload.Failure.CHECKSUM_MISMATCH)
         }
-        if (!isUpdateForThisApp(part)) {
+        isUpdateForThisApp(part)?.let { failure ->
             part.delete()
-            return Outcome.Failed(UpdateDownload.Failure.VERIFY)
+            return Outcome.Failed(failure)
         }
 
         // Atomic rename: the installer only ever sees a complete, checked .apk.
         val target = UpdateDownload.fileInDir(folder, apk.name) ?: run {
             part.delete()
-            return Outcome.Failed(UpdateDownload.Failure.VERIFY)
+            return Outcome.Failed(UpdateDownload.Failure.APK_UNREADABLE)
         }
         if (target.exists()) target.delete()
         if (!part.renameTo(target)) {
@@ -88,7 +89,7 @@ internal object UpdateFetcher {
             if (!copied) {
                 part.delete()
                 target.delete()
-                return Outcome.Failed(UpdateDownload.Failure.VERIFY)
+                return Outcome.Failed(UpdateDownload.Failure.DOWNLOAD)
             }
         }
         return Outcome.Ok(target)
