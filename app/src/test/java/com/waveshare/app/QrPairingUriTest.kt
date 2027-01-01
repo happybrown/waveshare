@@ -5,6 +5,7 @@ import com.waveshare.app.pairing.QrPairingUri
 import com.waveshare.app.pairing.QrReject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,8 +35,6 @@ class QrPairingUriTest {
         assertEquals("192.168.0.12", target.host)
         assertEquals(48556, target.port)
         assertEquals("명진의 갤럭시", target.deviceName)
-        assertNull(target.token)
-        assertTrue(target.fromQr)
     }
 
     @Test
@@ -87,11 +86,71 @@ class QrPairingUriTest {
 
     @Test
     fun tokenIsOptionalAndValidated() {
+        // A link may carry `t`; it is validated but is not part of the dialed target.
         val link = QrPairingUri.encode("10.0.0.5", 48556, "폰", token = "abc_123-XYZ.~")
         val target = valid(link)!!
-        assertEquals("abc_123-XYZ.~", target.token)
+        assertEquals("10.0.0.5", target.host)
+        assertEquals(48556, target.port)
+        assertEquals("폰", target.deviceName)
         assertEquals(QrReject.INVALID_TOKEN, reject("waveshare://pair?v=1&ip=10.0.0.5&port=48556&t=has%20space"))
         assertEquals(QrReject.INVALID_TOKEN, reject("waveshare://pair?v=1&ip=10.0.0.5&port=48556&t=" + "a".repeat(129)))
+    }
+
+    // ---- encode always produces a link parse() accepts (MAX_URI_LENGTH budget) ----
+
+    @Test
+    fun fortyEmojiNameIsCutToStayWithinTheUriLimitAndStillParsesValid() {
+        // 40 emoji is the display-name cap, but 4 UTF-8 bytes each become 12 percent-encoded
+        // chars: 40 x 12 + fixed parts = 533 > MAX_URI_LENGTH. encode() must cut the name on
+        // whole code points so the finished link still round-trips as Valid.
+        val emoji = "\uD83D\uDCF1" // 📱
+        val link = QrPairingUri.encode("192.168.0.12", 48556, emoji.repeat(40))
+        assertTrue("link was ${link.length} chars", link.length <= QrPairingUri.MAX_URI_LENGTH)
+        val target = valid(link)
+        assertNotNull(target)
+        val name = target!!.deviceName!!
+        // Even UTF-16 length and a repetition of the same pair: no lone surrogate half left.
+        assertEquals(0, name.length % 2)
+        assertEquals(emoji.repeat(name.length / 2), name)
+        assertEquals(38, name.codePointCount(0, name.length))
+        assertEquals("192.168.0.12", target.host)
+        assertEquals(48556, target.port)
+    }
+
+    @Test
+    fun fortyKoreanCharsNameStillFitsInFull() {
+        // 3 UTF-8 bytes -> 9 encoded chars each: 40 x 9 + fixed parts = 413, inside the limit.
+        val name = "가".repeat(40)
+        val link = QrPairingUri.encode("192.168.0.12", 48556, name)
+        assertTrue(link.length <= QrPairingUri.MAX_URI_LENGTH)
+        assertEquals(name, valid(link)!!.deviceName)
+    }
+
+    @Test
+    fun tokenLengthComesOutOfTheNameBudget() {
+        val emoji = "\uD83D\uDCF1"
+        val token = "t".repeat(120)
+        val link = QrPairingUri.encode("192.168.0.12", 48556, emoji.repeat(40), token)
+        assertTrue("link was ${link.length} chars", link.length <= QrPairingUri.MAX_URI_LENGTH)
+        val target = valid(link)
+        assertNotNull(target)
+        val name = target!!.deviceName!!
+        assertTrue(name.isNotEmpty())
+        assertEquals(emoji.repeat(name.length / 2), name)
+        assertEquals("192.168.0.12", target.host)
+    }
+
+    @Test
+    fun longIpv6HostAndEmojiNameRoundTrip() {
+        val emoji = "\uD83D\uDCF1"
+        val host = "2001:db8:85a3::8a2e:370:7334"
+        val link = QrPairingUri.encode(host, 65535, emoji.repeat(40))
+        assertTrue("link was ${link.length} chars", link.length <= QrPairingUri.MAX_URI_LENGTH)
+        val target = valid(link)!!
+        assertEquals(host, target.host)
+        assertEquals(65535, target.port)
+        val name = target.deviceName!!
+        assertEquals(emoji.repeat(name.length / 2), name)
     }
 
     @Test
@@ -237,7 +296,6 @@ class QrPairingUriTest {
         assertEquals("192.168.0.12", v4.host)
         assertEquals(48556, v4.port)
         assertNull(v4.deviceName)
-        assertFalse(v4.fromQr)
 
         val v4Default = valid("192.168.0.12")!!
         assertEquals("192.168.0.12", v4Default.host)

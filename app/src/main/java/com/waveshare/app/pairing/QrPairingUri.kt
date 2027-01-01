@@ -14,16 +14,14 @@ import java.util.Locale
 /**
  * Where a scanned QR code (or a typed address) tells WaveShare to connect.
  *
- * Only an endpoint: [deviceName] and [token] are display / verification hints carried by the
- * code and never stand in for the handshake. The transfer still runs the full ECDH P-256 +
- * HKDF + AES-256-GCM session and the 6-digit SAS accept/reject flow.
+ * Only an endpoint: [deviceName] is a display label carried by the code and never stands in
+ * for the handshake. The transfer still runs the full ECDH P-256 + HKDF + AES-256-GCM session
+ * and the 6-digit SAS accept/reject flow.
  */
 data class PairingTarget(
     val host: String,
     val port: Int,
-    val deviceName: String? = null,
-    val token: String? = null,
-    val fromQr: Boolean = true
+    val deviceName: String? = null
 )
 
 /** Why a scanned / typed input was rejected (mapped to a friendly message in the UI). */
@@ -72,6 +70,7 @@ object QrPairingUri {
     const val DEFAULT_PORT = 48556
 
     private const val PREFIX = "$SCHEME://$HOST"
+    private const val NAME_PARAM_PREFIX = "&name="
     private const val HEX = "0123456789ABCDEF"
     private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
     private val IPV6_REGEX = Regex("^[0-9A-Fa-f:.]+(%[A-Za-z0-9_.-]+)?$")
@@ -83,6 +82,11 @@ object QrPairingUri {
      * way the display name other devices see is (whitespace collapsed, control/bidi marks
      * stripped, capped at 40 code points). Throws [IllegalArgumentException] for a bad host,
      * port or token.
+     *
+     * The finished link never exceeds [MAX_URI_LENGTH] — [parse] refuses anything longer, so a
+     * name that cannot fit in percent-encoded form (40 emoji take 480 chars) is cut on code
+     * point boundaries until the whole link fits; the budget is what is left after the fixed
+     * parts, host and token included.
      */
     fun encode(host: String, port: Int, name: String? = null, token: String? = null): String {
         val cleanHost = host.trim()
@@ -92,16 +96,41 @@ object QrPairingUri {
         sb.append(PREFIX).append("?v=").append(VERSION)
         sb.append("&ip=").append(percentEncode(cleanHost))
         sb.append("&port=").append(port)
-        val cleanName = AppPreferences.sanitizeDisplayName(name)
-        if (!cleanName.isNullOrEmpty()) {
-            sb.append("&name=").append(percentEncode(cleanName))
-        }
         val cleanToken = token?.trim().orEmpty()
         if (cleanToken.isNotEmpty()) {
             require(TOKEN_REGEX.matches(cleanToken)) { "invalid token" }
             sb.append("&t=").append(percentEncode(cleanToken))
         }
+        val cleanName = AppPreferences.sanitizeDisplayName(name)
+        if (!cleanName.isNullOrEmpty()) {
+            val nameBudget = MAX_URI_LENGTH - sb.length - NAME_PARAM_PREFIX.length
+            val fittedName = fitName(cleanName, nameBudget)
+            if (fittedName.isNotEmpty()) {
+                sb.append(NAME_PARAM_PREFIX).append(percentEncode(fittedName))
+            }
+        }
         return sb.toString()
+    }
+
+    /**
+     * The longest prefix of [name] whose percent-encoded form is at most [maxEncodedLength]
+     * characters. Cuts on code point boundaries so a surrogate pair (emoji) is never split into
+     * an invalid half, and trims spaces the cut may have left at the end.
+     */
+    private fun fitName(name: String, maxEncodedLength: Int): String {
+        if (maxEncodedLength <= 0) return ""
+        val out = StringBuilder(name.length)
+        var index = 0
+        while (index < name.length) {
+            val cp = Character.codePointAt(name, index)
+            out.appendCodePoint(cp)
+            if (percentEncode(out.toString()).length > maxEncodedLength) {
+                out.setLength(out.length - Character.charCount(cp))
+                break
+            }
+            index += Character.charCount(cp)
+        }
+        return out.toString().trimEnd()
     }
 
     /**
@@ -183,16 +212,14 @@ object QrPairingUri {
             deviceName = AppPreferences.sanitizeDisplayName(decoded)
         }
 
-        var token: String? = null
+        // `t` is an optional hint carried by the link format: validate it when present (a
+        // malformed value refuses the whole code) but the target does not keep it.
         params["t"]?.let { rawToken ->
             val decoded = decodePercent(rawToken) ?: return QrPairResult.Invalid(QrReject.INVALID_ENCODING)
             if (!TOKEN_REGEX.matches(decoded)) return QrPairResult.Invalid(QrReject.INVALID_TOKEN)
-            token = decoded
         }
 
-        return QrPairResult.Valid(
-            PairingTarget(host = host, port = port, deviceName = deviceName, token = token, fromQr = true)
-        )
+        return QrPairResult.Valid(PairingTarget(host = host, port = port, deviceName = deviceName))
     }
 
     /** The existing manual-connect format (`192.168.0.12`, `192.168.0.12:48556`, `[fe80::1]:48556`). */
@@ -203,15 +230,7 @@ object QrPairingUri {
             )
         if (!isValidHost(parsed.host)) return QrPairResult.Invalid(QrReject.INVALID_HOST)
         if (parsed.port !in 1..65535) return QrPairResult.Invalid(QrReject.INVALID_PORT)
-        return QrPairResult.Valid(
-            PairingTarget(
-                host = parsed.host,
-                port = parsed.port,
-                deviceName = null,
-                token = null,
-                fromQr = false
-            )
-        )
+        return QrPairResult.Valid(PairingTarget(host = parsed.host, port = parsed.port))
     }
 
     private fun looksLikeBadPort(raw: String): Boolean {

@@ -11,7 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
   - **QR 스캔 연결**: 누를 때만 `CAMERA` 권한을 요청하고(거절 시 **주소로 직접 연결**·**앱 설정** 안내), `QrScannerActivity`가 프레임워크 `Camera` 프리뷰 + `SurfaceView` + `PlanarYUVLuminanceSource` + `HybridBinarizer` + `MultiFormatReader`로 직접 디코딩합니다(API 22~35, Play 서비스 불필요). 연속 오토포커스, 플래시 토글, 화면 회전 시 프리뷰 방향 재설정, 둥근 스캔 프레임 오버레이, 1회 진동, WaveShare 페어링 코드가 아닐 때의 안내 배너를 포함합니다.
   - 스캔 결과는 기존 IP 직접 연결 파이프라인을 그대로 타며, 키 교환(ECDH P-256 + HKDF + AES-256-GCM)과 6자리 SAS 수락/거절은 변경 없이 그대로 거칩니다. QR의 기기 이름은 표시용 라벨로만 씁니다.
   - 의존성: `com.google.zxing:core:3.5.3`(순수 Java, API 14+). `CAMERA`·`VIBRATE` 권한과 `android.hardware.camera(.*)` `required=false` 특성 선언으로 카메라 없는 기기에서도 설치됩니다.
-  - 단위 테스트 `QrPairingUriTest` 27개 추가(전체 253개). `lintDebug` 0 errors · `NewApi` 0건.
+  - 단위 테스트 `QrPairingUriTest` 31개 추가(전체 257개). `lintDebug` 0 errors · `NewApi` 0건.
+  - 코드 리뷰 9건 반영: `encode()`가 `MAX_URI_LENGTH`(512) 안에 들어가도록 기기 이름을 코드포인트 단위로 안전하게 잘라(이모지 40개도 `encode → parse == Valid`), 스캐너가 거절 사유별 문구를 보여 주고(업데이트 필요·포트 오류·너무 긴 코드 등, `QrMessages` 공용 매핑), 카메라 해제는 카메라 스레드 한 곳에서만 하도록 직렬화했으며(`stopCameraAndThreads`의 메인 스레드 800ms 대기 제거), 프리뷰 콜백 버퍼 2개를 재사용합니다. 미사용 `PairingTarget.token`·`fromQr` 필드와 `showMyQrSheet` 다이얼로그 누수도 정리했습니다.
 
 ## [0.7.0] - 2026-12-29
 ### Changed

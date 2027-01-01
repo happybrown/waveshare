@@ -35,8 +35,6 @@ import com.google.zxing.common.HybridBinarizer
 import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityQrScannerBinding
 import com.waveshare.app.discovery.UdpDiscoveryEngine
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -69,7 +67,10 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private lateinit var binding: ActivityQrScannerBinding
 
+    /** Written on the main thread, read on the camera thread (preview start). */
+    @Volatile
     private var surfaceHolder: SurfaceHolder? = null
+    @Volatile
     private var surfaceReady = false
     @Volatile
     private var camera: Camera? = null
@@ -79,11 +80,23 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var cameraHandler: Handler? = null
     private var decodeThread: HandlerThread? = null
     private var decodeHandler: Handler? = null
+    @Volatile
     private var previewing = false
     private var flashOn = false
     private var hasFlash = false
+    /** Set on the camera thread, read on the main thread when sizing the preview surface. */
+    @Volatile
     private var previewWidth = 0
+    @Volatile
     private var previewHeight = 0
+    /** True between onResume and onPause; the camera thread checks it before/after opening. */
+    @Volatile
+    private var resumed = false
+    /** Two NV21 callback buffers reused across preview restarts; touched on the camera thread only. */
+    private var previewBuffers: Array<ByteArray>? = null
+    private var previewBufferSize = 0
+    /** Bumped on every preview start (camera thread only) so a stale decode cannot re-queue an old buffer. */
+    private var previewSession = 0
 
     private val decoding = AtomicBoolean(false)
     private val delivered = AtomicBoolean(false)
@@ -157,18 +170,21 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         startThreads()
         openCamera()
     }
 
     override fun onPause() {
         super.onPause()
-        stopCameraAndThreads()
+        stopCamera()
     }
 
     override fun onDestroy() {
         destroyed = true
+        stopCamera()
         if (::binding.isInitialized) binding.txtScannerMessage.removeCallbacks(hideMessageRunnable)
+        quitThreads()
         super.onDestroy()
     }
 
@@ -187,31 +203,33 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     /**
-     * Releases the camera on the camera thread and waits for that release (bounded) before
-     * quitting the threads, so a quick pause→resume never races a still-open camera handle.
+     * Stops the camera without blocking the main thread. Every Camera call (open, preview,
+     * release) runs on the one camera thread, and this always queues the release there in FIFO
+     * order: a quick pause→resume cannot reopen the camera before the previous handle was
+     * released, and no Camera is ever released from two threads at once.
      */
-    private fun stopCameraAndThreads() {
-        val cam = camera
-        camera = null
+    private fun stopCamera() {
+        resumed = false
+        val handler = cameraHandler
+        if (handler != null && handler.post { stopCameraOnThread() }) return
+        // No live camera thread to hand the work to (only after quitThreads): release here.
+        stopCameraOnThread()
+    }
+
+    /** Runs on the camera thread: the only place a Camera handle is ever released. */
+    private fun stopCameraOnThread() {
         previewing = false
-        val ch = cameraHandler
-        if (cam != null) {
-            var released = false
-            if (ch != null) {
-                val latch = CountDownLatch(1)
-                if (ch.post {
-                        releaseCamera(cam)
-                        latch.countDown()
-                    }
-                ) {
-                    released = runCatching { latch.await(800, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                }
-            }
-            if (!released) releaseCamera(cam)
-        }
+        val cam = camera ?: return
+        camera = null
+        releaseCamera(cam)
+    }
+
+    /** Ends the camera and decode threads; called once from onDestroy. */
+    private fun quitThreads() {
         cameraHandler = null
         val ct = cameraThread
         cameraThread = null
+        // quitSafely delivers messages already due (a queued release) before the looper ends.
         ct?.quitSafely()
         decodeHandler = null
         val dt = decodeThread
@@ -226,11 +244,14 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun openCamera() {
         val handler = cameraHandler ?: return
         handler.post {
-            if (camera != null) return@post
+            if (!resumed || camera != null) return@post
             try {
                 val cam = Camera.open(cameraId)
                 camera = cam
                 configureCamera(cam)
+                // onPause may have run while the camera was opening; it posted
+                // stopCameraOnThread after this task, which releases this handle.
+                if (!resumed) return@post
                 if (surfaceReady) startPreview(cam)
             } catch (e: Exception) {
                 Log.w(TAG, "Camera open failed", e)
@@ -340,32 +361,42 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (!surfaceReady) return
         try {
             cam.setPreviewDisplay(holder)
-            val bufferSize = previewWidth * previewHeight * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8
+            // Clear any buffer queue left over from the last preview session before handing the
+            // reused buffers back, so rotation / surfaceChanged never piles up extra buffers.
+            runCatching { cam.setPreviewCallbackWithBuffer(null) }
+            val session = ++previewSession
+            val width = previewWidth
+            val height = previewHeight
+            val bufferSize = width * height * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8
             if (bufferSize > 0) {
-                repeat(2) { cam.addCallbackBuffer(ByteArray(bufferSize)) }
+                for (buffer in callbackBuffers(bufferSize)) cam.addCallbackBuffer(buffer)
             }
             cam.setPreviewCallbackWithBuffer { data, _ ->
                 if (data == null) return@setPreviewCallbackWithBuffer
                 if (delivered.get() || decoding.getAndSet(true)) {
-                    // Still decoding the previous frame: hand this buffer straight back.
-                    cam.addCallbackBuffer(data)
+                    // Still decoding the previous frame (or already done): hand this buffer straight back.
+                    if (camera === cam) runCatching { cam.addCallbackBuffer(data) }
                     return@setPreviewCallbackWithBuffer
                 }
                 val decoder = decodeHandler
                 if (decoder == null) {
                     decoding.set(false)
-                    cam.addCallbackBuffer(data)
+                    if (camera === cam) runCatching { cam.addCallbackBuffer(data) }
                     return@setPreviewCallbackWithBuffer
                 }
                 decoder.post {
                     try {
-                        if (camera === cam) handleFrame(data, previewWidth, previewHeight)
+                        if (camera === cam) handleFrame(data, width, height)
                     } catch (e: Exception) {
                         Log.w(TAG, "Decode frame failed", e)
                     } finally {
                         decoding.set(false)
                         cameraHandler?.post {
-                            if (camera === cam) runCatching { cam.addCallbackBuffer(data) }
+                            // Only the preview session that handed out this buffer may take it
+                            // back: after a restart that buffer is already queued again.
+                            if (camera === cam && previewSession == session) {
+                                runCatching { cam.addCallbackBuffer(data) }
+                            }
                         }
                     }
                 }
@@ -377,6 +408,20 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             runOnUiThread {
                 if (!destroyed && !isFinishing) showCameraError()
             }
+        }
+    }
+
+    /**
+     * The two NV21 callback buffers, allocated once per preview size and reused on every
+     * restart (rotation, surfaceChanged): a 1280x720 preview used to allocate ~1.8 MB x 2 on
+     * each restart. Camera thread only.
+     */
+    private fun callbackBuffers(size: Int): Array<ByteArray> {
+        val cached = previewBuffers
+        if (cached != null && previewBufferSize == size) return cached
+        return Array(2) { ByteArray(size) }.also {
+            previewBuffers = it
+            previewBufferSize = size
         }
     }
 
@@ -447,7 +492,9 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
      */
     @Suppress("DEPRECATION")
     private fun adjustPreviewAspect() {
-        if (previewWidth <= 0 || previewHeight <= 0) return
+        val width = previewWidth
+        val height = previewHeight
+        if (width <= 0 || height <= 0) return
         val root = binding.root
         val containerW = root.width
         val containerH = root.height
@@ -455,8 +502,8 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val rotation = runCatching { windowManager.defaultDisplay.rotation }
             .getOrDefault(Surface.ROTATION_0)
         val portraitDisplay = rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180
-        val aspectW = (if (portraitDisplay) previewHeight else previewWidth).toFloat()
-        val aspectH = (if (portraitDisplay) previewWidth else previewHeight).toFloat()
+        val aspectW = (if (portraitDisplay) height else width).toFloat()
+        val aspectH = (if (portraitDisplay) width else height).toFloat()
         if (aspectW <= 0f || aspectH <= 0f) return
         val scale = maxOf(containerW / aspectW, containerH / aspectH)
         val newW = (aspectW * scale).toInt()
@@ -514,9 +561,9 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         } ?: return
         if (text.isBlank()) return
 
-        when (QrPairingUri.parse(text, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)) {
+        when (val parsed = QrPairingUri.parse(text, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)) {
             is QrPairResult.Valid -> deliver(text)
-            is QrPairResult.Invalid -> onRejectedCode(text)
+            is QrPairResult.Invalid -> onRejectedCode(text, parsed.reason)
         }
     }
 
@@ -530,7 +577,7 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun onRejectedCode(text: String) {
+    private fun onRejectedCode(text: String, reason: QrReject) {
         val now = SystemClock.elapsedRealtime()
         if (text == lastRejectedText && now - lastRejectedAt < REJECT_COOLDOWN_MS) return
         lastRejectedText = text
@@ -538,7 +585,9 @@ class QrScannerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         runOnUiThread {
             if (destroyed || isFinishing) return@runOnUiThread
             val message = binding.txtScannerMessage
-            message.text = getString(R.string.qr_scanner_invalid)
+            // Say why it was refused (needs an app update, bad port, not a pairing code, ...)
+            // with the same wording the main screen's toast uses.
+            message.text = getString(QrMessages.errorRes(reason))
             message.visibility = View.VISIBLE
             message.removeCallbacks(hideMessageRunnable)
             message.postDelayed(hideMessageRunnable, MESSAGE_SHOW_MS)

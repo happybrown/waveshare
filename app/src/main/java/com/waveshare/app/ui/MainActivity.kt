@@ -59,9 +59,9 @@ import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
 import com.waveshare.app.pairing.PairingTarget
 import com.waveshare.app.pairing.QrCodeBitmap
+import com.waveshare.app.pairing.QrMessages
 import com.waveshare.app.pairing.QrPairResult
 import com.waveshare.app.pairing.QrPairingUri
-import com.waveshare.app.pairing.QrReject
 import com.waveshare.app.pairing.QrScannerActivity
 import com.waveshare.app.service.PendingPairPrompt
 import com.waveshare.app.service.TransferForegroundService
@@ -126,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var shownPromptId: Long = -1L
     private var pairDialog: Dialog? = null
     private var sendConfirmDialog: Dialog? = null
+    /** The "내 QR 보기" modal; kept so it is dismissed when the activity leaves the screen. */
+    private var myQrDialog: Dialog? = null
     private var myIpAddress: String? = null
     private var dotAnimator: ObjectAnimator? = null
     private var lastPeerSignature: List<String> = emptyList()
@@ -947,8 +949,11 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.qr_address_copied, address), Toast.LENGTH_SHORT).show()
         }
 
+        dismissMyQrDialog()
         val dialog = Dialog(this)
+        myQrDialog = dialog
         sheet.btnCloseSheet.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { if (myQrDialog === dialog) myQrDialog = null }
         dialog.setContentView(sheet.root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.window?.setGravity(Gravity.CENTER)
@@ -1015,7 +1020,7 @@ class MainActivity : AppCompatActivity() {
             is QrPairResult.Valid -> connectToPairingTarget(parsed.target)
             is QrPairResult.Invalid -> Toast.makeText(
                 this,
-                qrErrorMessage(parsed.reason),
+                QrMessages.errorRes(parsed.reason),
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -1046,15 +1051,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun formatHostPort(host: String, port: Int): String =
         if (host.contains(':')) "[$host]:$port" else "$host:$port"
-
-    private fun qrErrorMessage(reason: QrReject): Int = when (reason) {
-        QrReject.UNSUPPORTED_VERSION -> R.string.qr_error_version
-        QrReject.INVALID_PORT -> R.string.qr_error_port
-        QrReject.INVALID_HOST, QrReject.MISSING_IP -> R.string.qr_error_host
-        QrReject.BAD_SCHEME, QrReject.MALFORMED, QrReject.INVALID_ENCODING,
-        QrReject.INVALID_NAME, QrReject.INVALID_TOKEN -> R.string.qr_error_not_pair
-        else -> R.string.qr_error_generic
-    }
 
     private fun proceedToSendOrPick(peer: PeerDevice) {
         if (pendingShareUris.isNotEmpty()) {
@@ -1455,6 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // The dialog belongs to this instance; the pending confirmation itself
         // survives and is re-shown by the next instance's onResume.
         dismissSendConfirmDialog()
+        dismissMyQrDialog()
         if (currentInstance?.get() === this) currentInstance = null
         getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(prefsListener)
@@ -1463,6 +1460,17 @@ class MainActivity : AppCompatActivity() {
         dotAnimator?.cancel()
         dotAnimator = null
         binding.viewScanDot.alpha = 1f
+    }
+
+    override fun onDestroy() {
+        // A rotation while "내 QR 보기" is up would otherwise leak the dialog's window.
+        dismissMyQrDialog()
+        super.onDestroy()
+    }
+
+    private fun dismissMyQrDialog() {
+        myQrDialog?.dismiss()
+        myQrDialog = null
     }
 
     /**

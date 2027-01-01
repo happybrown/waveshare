@@ -253,6 +253,7 @@
     <string name="qr_error_port">QR 코드의 포트 번호가 올바르지 않아요</string>
     <string name="qr_error_host">QR 코드의 주소가 올바르지 않아요</string>
     <string name="qr_error_not_pair">WaveShare 페어링 QR 코드가 아니에요</string>
+    <string name="qr_error_too_long">QR 코드 내용이 너무 길어요. WaveShare 페어링 QR 코드인지 확인해 주세요</string>
     <string name="qr_error_generic">QR 코드를 읽을 수 없어요</string>
     <!-- QR scanner -->
     <string name="qr_scanner_title">QR 코드 스캔</string>
@@ -262,7 +263,6 @@
     <string name="qr_scanner_flash_on">플래시 켜기</string>
     <string name="qr_scanner_flash_off">플래시 끄기</string>
     <string name="qr_scanner_flash_failed">플래시를 바꿀 수 없어요</string>
-    <string name="qr_scanner_invalid">WaveShare 페어링 QR 코드가 아니에요</string>
     <string name="qr_scanner_permission_needed">카메라 권한이 필요해요</string>
     <string name="qr_scanner_camera_error">카메라를 열 수 없어요. 주소로 직접 연결해 주세요</string>
 </resources>
