@@ -27,7 +27,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
@@ -42,6 +41,7 @@ import com.waveshare.app.R
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.FileNames
 import com.waveshare.app.viewer.ImageSampling
+import com.waveshare.app.viewer.SafeRead
 import com.waveshare.app.viewer.ViewerCoil
 import com.waveshare.app.viewer.ViewerItem
 import com.waveshare.app.viewer.ViewerKind
@@ -254,7 +254,10 @@ class ImageViewerActivity : AppCompatActivity() {
             val img: ImageView,
             val progress: ProgressBar,
             val error: TextView
-        ) : RecyclerView.ViewHolder(root)
+        ) : RecyclerView.ViewHolder(root) {
+            /** Bumped on every bind; async loads apply their result only if it still matches. */
+            var bindToken: Long = 0L
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = parent.context
@@ -295,8 +298,14 @@ class ImageViewerActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = items.size
 
+        override fun onViewRecycled(holder: Holder) {
+            holder.bindToken++
+            holder.ssiv.recycle()
+        }
+
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = items[position]
+            val token = ++holder.bindToken
             holder.ssiv.visibility = View.GONE
             holder.ssiv.recycle()
             holder.img.visibility = View.GONE
@@ -350,6 +359,7 @@ class ImageViewerActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val ext = ViewerKind.extensionOf(item.name)
                 val file = withContext(Dispatchers.IO) { ViewerSource.resolveLocal(this@ImageViewerActivity, item) }
+                if (holder.bindToken != token) return@launch
                 when {
                     ext == "gif" -> {
                         holder.img.visibility = View.VISIBLE
@@ -365,6 +375,10 @@ class ImageViewerActivity : AppCompatActivity() {
 
                     ext == "svg" -> {
                         val bmp = withContext(Dispatchers.IO) { renderSvg(item, file) }
+                        if (holder.bindToken != token) {
+                            bmp?.recycle()
+                            return@launch
+                        }
                         if (bmp != null) {
                             holder.ssiv.visibility = View.VISIBLE
                             holder.ssiv.setImage(ImageSource.bitmap(bmp))
@@ -375,8 +389,9 @@ class ImageViewerActivity : AppCompatActivity() {
                     }
 
                     else -> {
-                        holder.ssiv.visibility = View.VISIBLE
                         val ori = withContext(Dispatchers.IO) { readExifOrientation(item, file) }
+                        if (holder.bindToken != token) return@launch
+                        holder.ssiv.visibility = View.VISIBLE
                         holder.ssiv.setOrientation(ssivOrientation(ori))
                         val source = if (file != null) ImageSource.uri(Uri.fromFile(file)) else ImageSource.uri(item.uri)
                         holder.ssiv.setImage(source)
@@ -421,12 +436,14 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     private fun renderSvg(item: ViewerItem, file: File?): Bitmap? = runCatching {
-        val text = if (file != null) {
-            file.bufferedReader().use { it.readText() }
+        // SVG is XML: reject anything over the per-entry cap instead of reading it all into memory.
+        val read = if (file != null) {
+            file.inputStream().use { SafeRead.readTextLimited(it, MAX_SVG_BYTES) }
         } else {
-            contentResolver.openInputStream(item.uri)?.bufferedReader()?.use { it.readText() }
+            contentResolver.openInputStream(item.uri)?.use { SafeRead.readTextLimited(it, MAX_SVG_BYTES) }
         } ?: return null
-        val svg = SVG.getFromString(text)
+        if (read.truncated) return null
+        val svg = SVG.getFromString(read.text)
         val w = svg.documentWidth.takeIf { it > 0f } ?: 1024f
         val h = svg.documentHeight.takeIf { it > 0f } ?: 1024f
         val scale = minOf(1f, 2048f / maxOf(w, h))
@@ -803,21 +820,18 @@ class ImageViewerActivity : AppCompatActivity() {
 
     // ---- share / open ----
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching {
-                FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
-            }.getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mime ?: "image/*"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -825,8 +839,13 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     private fun openWith(item: ViewerItem) {
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), item.mime ?: "image/*")
+            setDataAndType(uri, item.mime ?: "image/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }
@@ -841,5 +860,6 @@ class ImageViewerActivity : AppCompatActivity() {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val KEY_SLIDE_MS = "slide_ms"
+        private const val MAX_SVG_BYTES = 2 * 1024 * 1024
     }
 }

@@ -1,5 +1,7 @@
 package com.waveshare.app.viewer
 
+import com.waveshare.app.util.ArchiveFormats
+import com.waveshare.app.util.ArchiveKind
 import java.util.Locale
 
 /**
@@ -17,9 +19,15 @@ object ViewerKind {
     )
     private val OFFICE_EXTS = setOf("docx", "xlsx", "pptx")
     private val FONT_EXTS = setOf("ttf", "otf")
-    private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "ts", "m4v")
+    // ".ts" is TypeScript source far more often than MPEG-TS video; video/mp2t MIME still routes to VIDEO.
+    private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "m4v")
     private val AUDIO_EXTS = setOf("mp3", "wav", "flac", "ogg", "m4a", "aac", "opus")
     private val NONE_EXTS = setOf("hwp", "hwpx", "rar", "7z", "tar", "gz", "tgz", "zip", "jar")
+
+    private val HANDLED_KINDS = setOf(
+        Kind.IMAGE, Kind.TEXT, Kind.HEX, Kind.PDF, Kind.EPUB, Kind.OFFICE,
+        Kind.VIDEO, Kind.AUDIO, Kind.FONT, Kind.APK
+    )
 
     fun extensionOf(name: String): String {
         val dot = name.lastIndexOf('.')
@@ -48,5 +56,19 @@ object ViewerKind {
             ext in NONE_EXTS -> Kind.NONE
             else -> Kind.HEX
         }
+    }
+
+    /** True when a built-in viewer handles files of this kind. */
+    fun hasViewer(name: String, mime: String?): Boolean = kindOf(name, mime) in HANDLED_KINDS
+
+    /**
+     * True when the built-in viewers can open this entry. Entries listed from an archive can
+     * only be read out of ZIP-based archives (ZIP/JAR/APK); tar/tar.gz/gz entries keep the
+     * file manager's existing path.
+     */
+    fun canViewArchiveEntry(name: String, mime: String?, zipEntry: String?, archiveName: String?): Boolean {
+        if (!hasViewer(name, mime)) return false
+        if (zipEntry == null) return true
+        return ArchiveFormats.kindOf(archiveName.orEmpty()) == ArchiveKind.ZIP
     }
 }

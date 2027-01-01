@@ -1,20 +1,34 @@
 package com.waveshare.app.viewer
 
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.jsoup.parser.Parser
 
 /**
  * Extracts readable text from Office Open XML files (docx / xlsx / pptx) using only
  * java.util.zip and regexes — no POI, so the APK stays small and API 22 works.
+ *
+ * Entry reads are bounded (per-entry bytes, cumulative bytes, total characters) so a zip-bomb
+ * document cannot exhaust memory; when part of a document is over a limit the rest is dropped
+ * and a notice is appended.
  */
 object OfficeText {
 
-    fun extract(name: String, file: File): String? = runCatching {
+    private val SLIDE_RE = Regex("ppt/slides/slide\\d+\\.xml")
+    private val SHEET_RE = Regex("xl/worksheets/sheet\\d+\\.xml")
+
+    fun extract(
+        name: String,
+        file: File,
+        maxEntryBytes: Int = SafeRead.MAX_ENTRY_BYTES,
+        maxTotalBytes: Long = SafeRead.MAX_TOTAL_BYTES,
+        maxTextChars: Int = SafeRead.MAX_TEXT_CHARS
+    ): String? = runCatching {
         when (ViewerKind.extensionOf(name)) {
-            "docx" -> extractDocx(file)
-            "pptx" -> extractPptx(file)
-            "xlsx" -> extractXlsx(file)
+            "docx" -> extractDocx(file, maxEntryBytes, maxTotalBytes, maxTextChars)
+            "pptx" -> extractPptx(file, maxEntryBytes, maxTotalBytes, maxTextChars)
+            "xlsx" -> extractXlsx(file, maxEntryBytes, maxTotalBytes, maxTextChars)
             else -> null
         }
     }.getOrNull()
@@ -32,16 +46,27 @@ object OfficeText {
         return sb.toString().trim()
     }
 
-    private fun extractDocx(file: File): String? = ZipFile(file).use { zip ->
-        val entry = zip.getEntry("word/document.xml") ?: return null
-        val xml = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        docx(xml).ifBlank { null }
+    private fun extractDocx(
+        file: File,
+        maxEntryBytes: Int,
+        maxTotalBytes: Long,
+        maxTextChars: Int
+    ): String? = ZipFile(file).use { zip ->
+        val entry = zip.getEntry("word/document.xml") ?: return@use null
+        val budget = SafeRead.ByteBudget(maxTotalBytes)
+        val res = readLimited(zip, entry, maxEntryBytes, budget) ?: return@use null
+        val text = docx(res.text).ifBlank { null } ?: return@use null
+        SafeRead.capText(text, maxTextChars)
     }
 
     // ---- pptx ----
 
-    fun pptx(slides: List<Pair<String, String>>): String {
+    fun pptx(slides: List<Pair<String, String>>): String = pptxLimited(slides, Int.MAX_VALUE).first
+
+    /** Returns the text and whether it was cut at [maxChars]. */
+    private fun pptxLimited(slides: List<Pair<String, String>>, maxChars: Int): Pair<String, Boolean> {
         val sb = StringBuilder()
+        var cut = false
         slides.forEachIndexed { i, (_, xml) ->
             val texts = Regex("<a:t[^>]*>(.*?)</a:t>", RegexOption.DOT_MATCHES_ALL)
                 .findAll(xml)
@@ -49,24 +74,48 @@ object OfficeText {
                 .filter { it.isNotEmpty() }
                 .toList()
             if (texts.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\n\n")
-                sb.append("── 슬라이드 ${i + 1} ──\n")
-                sb.append(texts.joinToString("\n"))
+                val chunk = StringBuilder()
+                if (sb.isNotEmpty()) chunk.append("\n\n")
+                chunk.append("── 슬라이드 ${i + 1} ──\n")
+                chunk.append(texts.joinToString("\n"))
+                val room = maxChars - sb.length
+                if (chunk.length > room) {
+                    if (room > 0) sb.append(chunk.substring(0, room))
+                    cut = true
+                    return sb.toString().trim() to true
+                }
+                sb.append(chunk)
             }
         }
-        return sb.toString().trim()
+        return sb.toString().trim() to cut
     }
 
-    private fun extractPptx(file: File): String? = ZipFile(file).use { zip ->
+    private fun extractPptx(
+        file: File,
+        maxEntryBytes: Int,
+        maxTotalBytes: Long,
+        maxTextChars: Int
+    ): String? = ZipFile(file).use { zip ->
+        val budget = SafeRead.ByteBudget(maxTotalBytes)
+        var dropped = false
         val slides = zip.entries().asSequence()
-            .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
-            .sortedBy { it.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+            .filter { SLIDE_RE.matches(it.name) }
+            .sortedBy { e -> e.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
             .map { e ->
-                val xml = zip.getInputStream(e).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                e.name to xml
+                val res = readLimited(zip, e, maxEntryBytes, budget)
+                if (res == null) {
+                    dropped = true
+                    null
+                } else {
+                    e.name to res.text
+                }
             }
+            .filterNotNull()
             .toList()
-        if (slides.isEmpty()) null else pptx(slides).ifBlank { null }
+        if (slides.isEmpty()) return@use null
+        val (text, cut) = pptxLimited(slides, maxTextChars)
+        if (text.isBlank()) return@use null
+        finish(text, dropped || cut, maxTextChars)
     }
 
     // ---- xlsx ----
@@ -104,27 +153,79 @@ object OfficeText {
         return sb.toString().trimEnd()
     }
 
-    private fun extractXlsx(file: File): String? = ZipFile(file).use { zip ->
+    private fun extractXlsx(
+        file: File,
+        maxEntryBytes: Int,
+        maxTotalBytes: Long,
+        maxTextChars: Int
+    ): String? = ZipFile(file).use { zip ->
+        val budget = SafeRead.ByteBudget(maxTotalBytes)
+        var dropped = false
         val sharedEntry = zip.getEntry("xl/sharedStrings.xml")
-        val shared = sharedEntry?.let {
-            sharedStrings(zip.getInputStream(it).bufferedReader(Charsets.UTF_8).use { r -> r.readText() })
-        } ?: emptyList()
+        val shared = if (sharedEntry == null) {
+            emptyList()
+        } else {
+            val res = readLimited(zip, sharedEntry, maxEntryBytes, budget) ?: return@use null
+            sharedStrings(res.text)
+        }
         val sheets = zip.entries().asSequence()
-            .filter { it.name.matches(Regex("xl/worksheets/sheet\\d+\\.xml")) }
-            .sortedBy { it.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+            .filter { SHEET_RE.matches(it.name) }
+            .sortedBy { e -> e.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
             .toList()
-        if (sheets.isEmpty()) return null
+        if (sheets.isEmpty()) return@use null
         val sb = StringBuilder()
-        sheets.forEachIndexed { i, e ->
-            val xml = zip.getInputStream(e).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val body = xlsxSheet(xml, shared)
+        for ((i, e) in sheets.withIndex()) {
+            if (sb.length >= maxTextChars) {
+                dropped = true
+                break
+            }
+            val res = readLimited(zip, e, maxEntryBytes, budget)
+            if (res == null) {
+                dropped = true
+                continue
+            }
+            val body = xlsxSheet(res.text, shared)
             if (body.isNotBlank()) {
-                if (sb.isNotEmpty()) sb.append("\n\n")
-                if (sheets.size > 1) sb.append("── 시트 ${i + 1} ──\n")
-                sb.append(body)
+                val chunk = StringBuilder()
+                if (sb.isNotEmpty()) chunk.append("\n\n")
+                if (sheets.size > 1) chunk.append("── 시트 ${i + 1} ──\n")
+                chunk.append(body)
+                val room = maxTextChars - sb.length
+                if (chunk.length > room) {
+                    if (room > 0) sb.append(chunk.substring(0, room))
+                    dropped = true
+                    break
+                }
+                sb.append(chunk)
             }
         }
-        sb.toString().ifBlank { null }
+        if (sb.isEmpty()) return@use null
+        finish(sb.toString().trim(), dropped, maxTextChars)
+    }
+
+    private fun finish(text: String, truncated: Boolean, maxTextChars: Int): String {
+        var out = SafeRead.capText(text, maxTextChars)
+        if (truncated && !out.endsWith(SafeRead.TRUNCATION_NOTICE)) {
+            out += SafeRead.TRUNCATION_NOTICE
+        }
+        return out
+    }
+
+    private fun readLimited(
+        zip: ZipFile,
+        entry: ZipEntry,
+        maxEntryBytes: Int,
+        budget: SafeRead.ByteBudget
+    ): SafeRead.TextResult? {
+        if (budget.remaining <= 0L) return null
+        // Never read more than the remaining archive budget, even for an oversized entry.
+        val allowed = minOf(maxEntryBytes.toLong(), budget.remaining).toInt()
+        val res = runCatching {
+            zip.getInputStream(entry).use { SafeRead.readTextLimited(it, allowed) }
+        }.getOrNull() ?: return null
+        if (res.truncated || !budget.canConsume(res.bytes.toLong())) return null
+        budget.consume(res.bytes.toLong())
+        return res
     }
 
     private fun unescape(s: String): String = Parser.unescapeEntities(s, false)

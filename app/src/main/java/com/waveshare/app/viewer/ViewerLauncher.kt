@@ -36,16 +36,14 @@ object ViewerLauncher {
         context: Context,
         entries: List<FilesActivity.Entry>,
         target: FilesActivity.Entry,
-        archiveUri: Uri? = null
+        archiveUri: Uri? = null,
+        archiveName: String? = null
     ): Boolean {
+        // Archive entries are only readable from ZIP-based archives; tar/tar.gz/gz fall back to
+        // the file manager's existing handling instead of opening a broken viewer.
+        if (target.zipEntry != null && archiveUri == null) return false
+        if (!ViewerKind.canViewArchiveEntry(target.name, target.mime, target.zipEntry, archiveName)) return false
         val kind = ViewerKind.kindOf(target.name, target.mime)
-        val handled = setOf(
-            ViewerKind.Kind.IMAGE, ViewerKind.Kind.TEXT, ViewerKind.Kind.HEX,
-            ViewerKind.Kind.PDF, ViewerKind.Kind.EPUB, ViewerKind.Kind.OFFICE,
-            ViewerKind.Kind.VIDEO, ViewerKind.Kind.AUDIO,
-            ViewerKind.Kind.FONT, ViewerKind.Kind.APK
-        )
-        if (kind !in handled) return false
         val items = entries
             .filter { !it.isDirectory && ViewerKind.kindOf(it.name, it.mime) == kind }
             .map { it.toViewerItem(archiveUri) }
@@ -72,6 +70,9 @@ object ViewerLauncher {
             ViewerKind.Kind.VIDEO, ViewerKind.Kind.AUDIO -> MediaViewerActivity::class.java
             else -> return
         }
+        // Housekeeping: drop day-old / over-cap cache files. Recently touched files (including
+        // anything another open viewer is still showing) are protected by the cache policy.
+        runCatching { ViewerSource.cleanupCache(context.applicationContext) }
         val token = ViewerSession.set(items)
         val intent = Intent(context, target).apply {
             putExtra(EXTRA_TOKEN, token)

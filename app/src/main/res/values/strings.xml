@@ -274,6 +274,7 @@
     <string name="viewer_more">더보기</string>
     <string name="viewer_open_with">다른 앱으로 열기</string>
     <string name="viewer_open_failed">파일을 열지 못했어요</string>
+    <string name="viewer_share_failed">공유할 파일을 준비하지 못했어요</string>
     <string name="viewer_saved">저장했어요</string>
     <string name="viewer_save_failed">저장하지 못했어요</string>
     <string name="viewer_edit_failed">편집하지 못했어요</string>
@@ -408,4 +409,5 @@
     <string name="viewer_apk_no_permissions">요청한 권한이 없어요</string>
     <string name="viewer_html_browser">브라우저로 열기</string>
     <string name="viewer_html_reload">다시 불러오기</string>
+    <string name="viewer_html_link_blocked">보안을 위해 링크 이동을 막았어요. 브라우저로 열기로 열어 보세요</string>
 </resources>

@@ -29,7 +29,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -70,6 +69,7 @@ class TextViewerActivity : AppCompatActivity() {
     private var index = 0
 
     private var rawBytes: ByteArray? = null
+    private var loaded = false
     private var truncated = false
     private var charsetName: String? = null
     private var text = ""
@@ -315,8 +315,16 @@ class TextViewerActivity : AppCompatActivity() {
         }.getOrNull()
     }
 
+    private fun applyFormatDefaults(item: ViewerItem) {
+        val ext = ViewerKind.extensionOf(item.name)
+        renderMarkdown = ext == "md"
+        renderHtml = ext == "html" || ext == "htm"
+        prettyJson = ext == "json"
+    }
+
     private fun load() {
         val item = items.getOrNull(index) ?: return
+        applyFormatDefaults(item)
         titleView.text = item.name
         progress.visibility = View.VISIBLE
         lifecycleScope.launch {
@@ -330,6 +338,7 @@ class TextViewerActivity : AppCompatActivity() {
             truncated = res.second
             decodeAndRender()
             restorePosition(item)
+            loaded = true
         }
     }
 
@@ -343,21 +352,19 @@ class TextViewerActivity : AppCompatActivity() {
     }
 
     private fun renderPage() {
-        val item = items.getOrNull(index)
-        val ext = item?.let { ViewerKind.extensionOf(it.name) } ?: ""
         pageView.text = "${page + 1} / $pageCount"
         scroll.scrollTo(0, 0)
 
         val pageText = TextChunker.page(text, page)
         val plain = query.isNotEmpty() || showLineNumbers
         when {
-            !plain && (renderHtml || ext == "html" || ext == "htm") -> {
+            !plain && renderHtml -> {
                 textView.text = HtmlCompat.fromHtml(pageText, HtmlCompat.FROM_HTML_MODE_LEGACY)
             }
-            !plain && (renderMarkdown || ext == "md") -> {
+            !plain && renderMarkdown -> {
                 Markwon.create(this).setMarkdown(textView, pageText)
             }
-            !plain && (prettyJson || ext == "json") -> {
+            !plain && prettyJson -> {
                 textView.text = prettyJsonOrRaw(pageText)
             }
             else -> {
@@ -406,6 +413,8 @@ class TextViewerActivity : AppCompatActivity() {
     private fun posKey(item: ViewerItem): String = "pos_" + item.uri + "|" + item.name
 
     private fun savePosition() {
+        // Don't overwrite a saved reading position with the initial 0 before loading finishes.
+        if (!loaded) return
         val item = items.getOrNull(index) ?: return
         prefs.edit().putInt(posKey(item), page).apply()
     }
@@ -697,20 +706,18 @@ class TextViewerActivity : AppCompatActivity() {
         toast(getString(R.string.viewer_copied))
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mime ?: "text/plain"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_TEXT, TextChunker.page(text, page).take(2000))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -720,8 +727,13 @@ class TextViewerActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), item.mime ?: "text/plain")
+            setDataAndType(uri, item.mime ?: "text/plain")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }

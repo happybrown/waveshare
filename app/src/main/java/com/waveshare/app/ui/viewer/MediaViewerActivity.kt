@@ -17,10 +17,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
@@ -38,7 +39,6 @@ import com.waveshare.app.viewer.ViewerSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * Video/audio player on Media3 1.8.0 (last version supporting API 22 on the Galaxy Tab A6):
@@ -60,6 +60,12 @@ class MediaViewerActivity : AppCompatActivity() {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+
+    /** Index whose MediaItem is currently loaded on the controller (-1 while resolving). */
+    private var resolvedIndex = -1
+
+    /** Bumped whenever playback should switch; a late extraction from an older request is dropped. */
+    private var playGeneration = 0L
 
     private val prefs by lazy { getSharedPreferences("viewer_media", MODE_PRIVATE) }
 
@@ -85,9 +91,14 @@ class MediaViewerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         savePosition()
+        // Background playback is intended for audio only; stop video when the viewer is closing.
+        if (isFinishing && !isAudio) {
+            runCatching { controller?.stop() }
+        }
     }
 
     override fun onDestroy() {
+        playGeneration++
         controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         controllerFuture = null
         runCatching { controller?.release() }
@@ -100,8 +111,10 @@ class MediaViewerActivity : AppCompatActivity() {
 
         playerView = PlayerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
-            setShowNextButton(true)
-            setShowPreviousButton(true)
+            // Playlist switching is handled by the bottom-bar buttons so ZIP entries can be
+            // extracted lazily one at a time.
+            setShowNextButton(false)
+            setShowPreviousButton(false)
         }
         root.addView(playerView)
 
@@ -183,68 +196,97 @@ class MediaViewerActivity : AppCompatActivity() {
         val future = MediaController.Builder(this, token).buildAsync()
         controllerFuture = future
         future.addListener({
-            runCatching { future.get() }.onSuccess { ctrl ->
-                controller = ctrl
-                playerView.player = ctrl
-                ctrl.addListener(object : Player.Listener {
-                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                        val newIndex = ctrl.currentMediaItemIndex
-                        if (newIndex in items.indices) {
-                            index = newIndex
-                            updateTitle()
-                        }
-                    }
-                })
-                preparePlaylist(ctrl)
-            }.onFailure {
+            val ctrl = runCatching { future.get() }.getOrNull()
+            if (ctrl == null) {
                 toast(getString(R.string.viewer_media_error))
+                return@addListener
             }
-        }, androidx.core.content.ContextCompat.getMainExecutor(this))
+            if (isDestroyed || isFinishing) {
+                runCatching { ctrl.release() }
+                return@addListener
+            }
+            controller = ctrl
+            playerView.player = ctrl
+            ctrl.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && resolvedIndex == index && index + 1 < items.size) {
+                        skip(1)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    toast(getString(R.string.viewer_media_error))
+                }
+            })
+            playIndex(index)
+        }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun preparePlaylist(ctrl: MediaController) {
+    private fun posKey(item: ViewerItem): String = "pos_" + item.uri + "|" + item.name
+
+    private fun savedPosition(item: ViewerItem): Long = prefs.getLong(posKey(item), 0L)
+
+    private fun buildMediaItem(item: ViewerItem): MediaItem? {
+        val data: Uri = when {
+            item.localFile != null -> Uri.fromFile(item.localFile)
+            item.isZipEntry -> ViewerSource.resolveLocal(this, item)?.let { Uri.fromFile(it) } ?: return null
+            else -> item.uri
+        }
+        return MediaItem.Builder()
+            .setUri(data)
+            .setMediaId(item.uri.toString() + "|" + item.name)
+            .apply { if (item.mime != null) setMimeType(item.mime) }
+            .build()
+    }
+
+    /** Loads [target] into the controller; a ZIP entry is extracted only when it is played. */
+    private fun playIndex(target: Int) {
+        val ctrl = controller ?: return
+        val item = items.getOrNull(target) ?: return
+        val generation = ++playGeneration
+        resolvedIndex = -1
         lifecycleScope.launch {
-            val mediaItems = withContext(Dispatchers.IO) {
-                items.map { item ->
-                    val data: Uri = when {
-                        item.localFile != null -> Uri.fromFile(item.localFile)
-                        item.isZipEntry -> ViewerSource.resolveLocal(this@MediaViewerActivity, item)
-                            ?.let { Uri.fromFile(it) } ?: item.uri
-                        else -> item.uri
-                    }
-                    MediaItem.Builder()
-                        .setUri(data)
-                        .setMediaId(item.uri.toString())
-                        .apply { if (item.mime != null) setMimeType(item.mime) }
-                        .build()
-                }
+            val media = withContext(Dispatchers.IO) { buildMediaItem(item) }
+            if (generation != playGeneration) return@launch
+            if (media == null) {
+                toast(getString(R.string.viewer_media_error))
+                return@launch
             }
-            if (mediaItems.isEmpty()) return@launch
-            ctrl.setMediaItems(mediaItems, index.coerceIn(0, mediaItems.lastIndex), 0L)
-            val item = items.getOrNull(index)
-            val saved = item?.let { prefs.getLong("pos_" + it.uri + "|" + it.name, 0L) } ?: 0L
-            if (saved > 3000L) ctrl.seekTo(saved)
+            val saved = savedPosition(item)
+            val startAt = if (saved > 3000L) saved else 0L
+            ctrl.setMediaItem(media, startAt)
             ctrl.prepare()
             ctrl.playWhenReady = true
+            resolvedIndex = target
         }
     }
 
     private fun savePosition() {
+        savePositionFor(index)
+    }
+
+    private fun savePositionFor(target: Int) {
         val ctrl = controller ?: return
-        val item = items.getOrNull(index) ?: return
-        val pos = ctrl.currentPosition
-        val dur = ctrl.duration
+        // Only save for the item actually loaded: never overwrite a saved position with 0
+        // while a switch is still resolving or before the player is prepared.
+        if (resolvedIndex != target) return
+        val item = items.getOrNull(target) ?: return
+        val pos = runCatching { ctrl.currentPosition }.getOrDefault(0L)
+        val dur = runCatching { ctrl.duration }.getOrDefault(0L)
+        if (dur <= 0 && pos <= 0) return
         val value = if (dur > 0 && pos > dur * 0.95) 0L else pos.coerceAtLeast(0L)
-        prefs.edit().putLong("pos_" + item.uri + "|" + item.name, value).apply()
+        prefs.edit().putLong(posKey(item), value).apply()
     }
 
     private fun skip(delta: Int) {
         val ctrl = controller ?: return
         val target = (index + delta).coerceIn(0, items.lastIndex)
         if (target == index) return
+        savePositionFor(index)
+        runCatching { ctrl.pause() }
         index = target
-        ctrl.seekTo(target, 0L)
         updateTitle()
+        playIndex(target)
     }
 
     private fun showSpeedMenu() {
@@ -326,20 +368,18 @@ class MediaViewerActivity : AppCompatActivity() {
         )
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mime ?: if (isAudio) "audio/*" else "video/*"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -348,8 +388,13 @@ class MediaViewerActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), item.mime ?: if (isAudio) "audio/*" else "video/*")
+            setDataAndType(uri, item.mime ?: if (isAudio) "audio/*" else "video/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }

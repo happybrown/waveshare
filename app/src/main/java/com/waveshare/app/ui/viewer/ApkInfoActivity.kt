@@ -18,7 +18,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.waveshare.app.R
 import com.waveshare.app.util.FileNames
@@ -223,20 +222,18 @@ class ApkInfoActivity : AppCompatActivity() {
         setPadding(0, dp(4), 0, dp(4))
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/vnd.android.package-archive"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -245,8 +242,13 @@ class ApkInfoActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), "application/vnd.android.package-archive")
+            setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }

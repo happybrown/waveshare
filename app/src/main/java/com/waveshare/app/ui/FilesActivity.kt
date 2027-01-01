@@ -2095,7 +2095,7 @@ class FilesActivity : AppCompatActivity() {
     private fun preview(entry: Entry) {
         recordRecent(entry)
         // Image files open in the full-screen viewer (swipe, zoom, GIF, SVG, edit).
-        if (ViewerLauncher.fromEntries(this, entries, entry, zipSource?.uri)) return
+        if (ViewerLauncher.fromEntries(this, entries, entry, zipSource?.uri, zipSource?.name)) return
         when (FileNames.categoryOf(entry.name, entry.mime)) {
             "image" -> {
                 val image = ImageView(this).apply {

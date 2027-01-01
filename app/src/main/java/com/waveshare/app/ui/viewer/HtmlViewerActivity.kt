@@ -8,15 +8,16 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.waveshare.app.R
 import com.waveshare.app.viewer.ViewerItem
@@ -92,13 +93,31 @@ class HtmlViewerActivity : AppCompatActivity() {
 
         web = WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
+            // Untrusted HTML: no JavaScript, no DOM storage, no network, no file/content access,
+            // and no navigation away from the loaded document.
+            settings.javaScriptEnabled = false
+            settings.domStorageEnabled = false
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.textZoom = textZoom
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    toast(getString(R.string.viewer_html_link_blocked))
+                    return true
+                }
+
+                @Deprecated("Deprecated in API 24; still called on API 22-23")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    toast(getString(R.string.viewer_html_link_blocked))
+                    return true
+                }
+            }
         }
         root.addView(web)
 
@@ -207,20 +226,18 @@ class HtmlViewerActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mime ?: "text/html"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -229,8 +246,13 @@ class HtmlViewerActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), item.mime ?: "text/html")
+            setDataAndType(uri, item.mime ?: "text/html")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }
@@ -240,6 +262,9 @@ class HtmlViewerActivity : AppCompatActivity() {
     override fun onDestroy() {
         runCatching {
             web.stopLoading()
+            web.clearCache(false)
+            web.clearHistory()
+            (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
         }
         super.onDestroy()

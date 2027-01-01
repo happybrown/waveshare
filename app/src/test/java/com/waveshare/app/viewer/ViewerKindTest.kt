@@ -41,6 +41,26 @@ class ViewerKindTest {
     }
 
     @Test
+    fun typescriptRoutesToTextWhileVideoMimeStaysVideo() {
+        assertEquals(ViewerKind.Kind.TEXT, ViewerKind.kindOf("index.ts", null))
+        assertEquals(ViewerKind.Kind.TEXT, ViewerKind.kindOf("types.ts", "text/plain"))
+        assertEquals(ViewerKind.Kind.VIDEO, ViewerKind.kindOf("stream.ts", "video/mp2t"))
+        assertEquals(ViewerKind.Kind.VIDEO, ViewerKind.kindOf("clip.mp4", null))
+    }
+
+    @Test
+    fun archiveEntriesOnlyOpenFromZipBasedArchives() {
+        assertEquals(true, ViewerKind.canViewArchiveEntry("a.jpg", null, "dir/a.jpg", "photos.zip"))
+        assertEquals(true, ViewerKind.canViewArchiveEntry("a.jpg", null, "dir/a.jpg", "app.apk"))
+        assertEquals(false, ViewerKind.canViewArchiveEntry("a.jpg", null, "dir/a.jpg", "photos.tar"))
+        assertEquals(false, ViewerKind.canViewArchiveEntry("a.jpg", null, "dir/a.jpg", "photos.tar.gz"))
+        assertEquals(false, ViewerKind.canViewArchiveEntry("a.jpg", null, "dir/a.jpg", "photo.jpg.gz"))
+        assertEquals(true, ViewerKind.canViewArchiveEntry("a.jpg", null, null, null))
+        assertEquals(false, ViewerKind.canViewArchiveEntry("a.7z", null, null, null))
+        assertEquals(false, ViewerKind.canViewArchiveEntry("a.jpg", null, "x/a.jpg", null))
+    }
+
+    @Test
     fun extensionOfHandlesDotsAndCase() {
         assertEquals("jpg", ViewerKind.extensionOf("A.JPG"))
         assertEquals("", ViewerKind.extensionOf("noext"))

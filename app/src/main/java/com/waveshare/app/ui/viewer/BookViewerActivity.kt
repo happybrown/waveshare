@@ -16,7 +16,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.waveshare.app.R
@@ -52,6 +51,7 @@ class BookViewerActivity : AppCompatActivity() {
     private var sections: List<EpubReader.Section> = emptyList()
     private var section = 0
     private var bookTitle = ""
+    private var loaded = false
 
     private var fontSize = 16f
     private var theme = 0
@@ -81,8 +81,10 @@ class BookViewerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        val item = items.getOrNull(index) ?: return
         prefs.edit().putFloat("font_size", fontSize).putInt("theme", theme).apply()
+        // Don't overwrite a saved reading position with the initial 0 before parsing finishes.
+        if (!loaded) return
+        val item = items.getOrNull(index) ?: return
         prefs.edit().putInt("pos_" + item.uri + "|" + item.name, section).apply()
     }
 
@@ -202,6 +204,7 @@ class BookViewerActivity : AppCompatActivity() {
             titleView.text = bookTitle.ifEmpty { item.name }
             val saved = prefs.getInt("pos_" + item.uri + "|" + item.name, 0)
             section = saved.coerceIn(0, sections.lastIndex)
+            loaded = true
             render()
         }
     }
@@ -226,6 +229,8 @@ class BookViewerActivity : AppCompatActivity() {
     }
 
     private fun changeSection(delta: Int) {
+        // Sections are empty while parsing or after a failed parse; ◀/▶ must not crash then.
+        if (sections.isEmpty()) return
         val next = (section + delta).coerceIn(0, sections.lastIndex)
         if (next == section) return
         section = next
@@ -274,20 +279,18 @@ class BookViewerActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mime ?: "application/octet-stream"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -296,8 +299,13 @@ class BookViewerActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), item.mime ?: "application/octet-stream")
+            setDataAndType(uri, item.mime ?: "application/octet-stream")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }

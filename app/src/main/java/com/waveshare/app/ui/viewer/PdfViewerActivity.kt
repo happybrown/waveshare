@@ -20,7 +20,6 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -59,9 +58,16 @@ class PdfViewerActivity : AppCompatActivity() {
 
     private var file: File? = null
     private var renderer: PdfRenderer? = null
+    private var pfd: ParcelFileDescriptor? = null
     private var pageCount = 0
     private var page = 0
     private var errorText: String? = null
+
+    /** Serializes PdfRenderer use (render / close) across the UI and IO threads. */
+    private val renderLock = Any()
+
+    @Volatile
+    private var closed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,8 +89,13 @@ class PdfViewerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        runCatching { renderer?.close() }
-        renderer = null
+        synchronized(renderLock) {
+            closed = true
+            runCatching { renderer?.close() }
+            renderer = null
+            runCatching { pfd?.close() }
+            pfd = null
+        }
         super.onDestroy()
     }
 
@@ -175,10 +186,15 @@ class PdfViewerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val opened = withContext(Dispatchers.IO) { openPdf(item) }
             progress.visibility = View.GONE
+            if (closed) {
+                if (opened is PdfResult.Ok) closeQuietly(opened.renderer, opened.pfd)
+                return@launch
+            }
             when (opened) {
                 is PdfResult.Ok -> {
                     file = opened.file
                     renderer = opened.renderer
+                    pfd = opened.pfd
                     pageCount = opened.pageCount
                     pager.adapter = PdfPagerAdapter()
                     pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
@@ -196,21 +212,39 @@ class PdfViewerActivity : AppCompatActivity() {
     }
 
     private sealed class PdfResult {
-        data class Ok(val file: File, val renderer: PdfRenderer, val pageCount: Int) : PdfResult()
+        data class Ok(
+            val file: File,
+            val renderer: PdfRenderer,
+            val pfd: ParcelFileDescriptor,
+            val pageCount: Int
+        ) : PdfResult()
         data class Error(val message: String) : PdfResult()
         object Password : PdfResult()
+    }
+
+    private fun closeQuietly(r: PdfRenderer?, d: ParcelFileDescriptor?) {
+        runCatching { r?.close() }
+        runCatching { d?.close() }
     }
 
     private fun openPdf(item: ViewerItem): PdfResult {
         val f = ViewerSource.materialize(this, item) ?: return PdfResult.Error(getString(R.string.viewer_open_failed))
         return runCatching {
-            val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
-            val r = PdfRenderer(pfd)
+            val descriptor = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+            val r = try {
+                PdfRenderer(descriptor)
+            } catch (t: Throwable) {
+                runCatching { descriptor.close() }
+                throw t
+            }
             if (r.pageCount <= 0) {
-                r.close()
+                closeQuietly(r, descriptor)
                 PdfResult.Error(getString(R.string.viewer_pdf_empty))
+            } else if (closed) {
+                closeQuietly(r, descriptor)
+                PdfResult.Error(getString(R.string.viewer_open_failed))
             } else {
-                PdfResult.Ok(f, r, r.pageCount)
+                PdfResult.Ok(f, r, descriptor, r.pageCount)
             }
         }.getOrElse { e ->
             if (e is SecurityException) PdfResult.Password
@@ -229,8 +263,9 @@ class PdfViewerActivity : AppCompatActivity() {
     }
 
     private fun renderPage(index: Int): Bitmap? {
-        val r = renderer ?: return null
-        return synchronized(this) {
+        return synchronized(renderLock) {
+            if (closed) return@synchronized null
+            val r = renderer ?: return@synchronized null
             runCatching {
                 val p = r.openPage(index)
                 try {
@@ -254,7 +289,10 @@ class PdfViewerActivity : AppCompatActivity() {
             val root: FrameLayout,
             val ssiv: SubsamplingScaleImageView,
             val bar: ProgressBar
-        ) : RecyclerView.ViewHolder(root)
+        ) : RecyclerView.ViewHolder(root) {
+            /** Bumped on every bind so a late render from a recycled holder is discarded. */
+            var bindToken: Long = 0L
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = parent.context
@@ -276,11 +314,21 @@ class PdfViewerActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = pageCount
 
+        override fun onViewRecycled(holder: Holder) {
+            holder.bindToken++
+            holder.ssiv.recycle()
+        }
+
         override fun onBindViewHolder(holder: Holder, position: Int) {
+            val token = ++holder.bindToken
             holder.ssiv.recycle()
             holder.bar.visibility = View.VISIBLE
             lifecycleScope.launch {
                 val bmp = withContext(Dispatchers.IO) { renderPage(position) }
+                if (holder.bindToken != token) {
+                    bmp?.recycle()
+                    return@launch
+                }
                 holder.bar.visibility = View.GONE
                 if (bmp != null) {
                     holder.ssiv.setImage(ImageSource.bitmap(bmp))
@@ -380,20 +428,19 @@ class PdfViewerActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun shareUriFor(item: ViewerItem): Uri {
-        val f = item.localFile ?: file
-        if (f != null) {
-            return runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }
-                .getOrElse { item.uri }
-        }
-        return item.uri
-    }
+    private fun shareUriFor(item: ViewerItem): Uri? =
+        ViewerSource.shareUri(this, item, localFile = file ?: item.localFile)
 
     private fun shareCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_share_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
-            putExtra(Intent.EXTRA_STREAM, shareUriFor(item))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_share))) }
@@ -402,8 +449,13 @@ class PdfViewerActivity : AppCompatActivity() {
 
     private fun openWithCurrent() {
         val item = items.getOrNull(index) ?: return
+        val uri = shareUriFor(item)
+        if (uri == null) {
+            toast(getString(R.string.viewer_open_failed))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareUriFor(item), "application/pdf")
+            setDataAndType(uri, "application/pdf")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.viewer_open_with))) }
