@@ -468,15 +468,23 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** True while the changelog is loading or its dialog is up, so rapid taps show one dialog. */
+    private var changelogShowing = false
+
     /** Past changes from the bundled CHANGELOG.md, newest first, readable offline. */
     private fun showChangelog() {
+        if (changelogShowing) return
+        changelogShowing = true
         lifecycleScope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
                     assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
                 }.getOrNull()?.let { ChangelogText.format(it) }
             }
-            if (isFinishing || isDestroyed) return@launch
+            if (isFinishing || isDestroyed) {
+                changelogShowing = false
+                return@launch
+            }
             val body = TextView(this@SettingsActivity).apply {
                 setText(text?.ifBlank { null } ?: getString(R.string.settings_changelog_empty))
                 textSize = 14f
@@ -488,6 +496,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setTitle(R.string.settings_changelog_title)
                 .setView(scroll)
                 .setPositiveButton(R.string.help_close, null)
+                .setOnDismissListener { changelogShowing = false }
                 .show()
         }
     }
