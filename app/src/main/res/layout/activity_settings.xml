@@ -667,6 +667,19 @@
                             android:layout_marginStart="54dp"
                             android:layout_marginTop="8dp"
                             android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChangelog"
+                            style="@style/Widget.WaveShare.Button.Outlined"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="54dp"
+                            android:layout_marginTop="8dp"
+                            android:minHeight="40dp"
+                            android:paddingLeft="16dp"
+                            android:paddingRight="16dp"
+                            android:text="@string/settings_changelog_button"
+                            android:textSize="13sp" />
                     </LinearLayout>
 
                     <View

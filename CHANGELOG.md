@@ -3,6 +3,10 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.26.0] - 2027-01-01
+### Added
+- **이전 변경 내역 보기**: 설정 → 앱 정보 및 업데이트에서 "이전 변경 내역" 버튼으로 지난 버전들의 변경 내용을 볼 수 있다. `CHANGELOG.md`를 빌드 시 앱에 포함해 오프라인에서도 읽을 수 있다 (`ChangelogText`, `SettingsActivity.showChangelog`).
+
 ## [0.25.1] - 2027-01-01
 ### Fixed
 - **뷰어 완성도 후속 개선 (v0.25.0 리뷰 권장 사항 반영)**:
