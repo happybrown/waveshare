@@ -683,7 +683,11 @@ class ImageViewerActivity : AppCompatActivity() {
             // JPEG has no alpha: composite transparency onto white instead of the
             // black background a raw flatten would produce.
             val finalOut = if (forceJpeg && out.hasAlpha()) {
-                withContext(Dispatchers.IO) { flattenOnWhite(out) }
+                // Flattening allocates a second full-size bitmap; on OOM keep the
+                // original (dark transparency) rather than crashing the edit.
+                withContext(Dispatchers.IO) {
+                    runCatching { flattenOnWhite(out) }.getOrNull()
+                } ?: out
             } else {
                 out
             }
