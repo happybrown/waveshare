@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Big gradient play/pause circle: subtle violet outer ring + blue → purple → pink disc. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <gradient
+                android:type="linear"
+                android:angle="45"
+                android:startColor="#FF34407C"
+                android:centerColor="#FF4B3B8A"
+                android:endColor="#FF6B3F96" />
+        </shape>
+    </item>
+    <item
+        android:left="3dp"
+        android:top="3dp"
+        android:right="3dp"
+        android:bottom="3dp">
+        <shape android:shape="oval">
+            <gradient
+                android:type="linear"
+                android:angle="45"
+                android:startColor="#FF4E8CFF"
+                android:centerColor="#FF9B5CFF"
+                android:endColor="#FFD96BFF" />
+        </shape>
+    </item>
+</layer-list>

@@ -68,6 +68,10 @@
     <color name="ws_error_container">#FEE2E2</color>
     <color name="ws_on_error_container">#7F1D1D</color>
 
+    <!-- Music player overlays (queue / options): always-dark sheets on the #0B0B0F canvas -->
+    <color name="ws_music_sheet">#151822</color>
+    <color name="ws_music_sheet_high">#1D2130</color>
+
     <!-- Adaptive launcher icon backdrop: blends with the frost-light wave folder art edges -->
     <color name="ic_launcher_background">#EEF5FB</color>
 </resources>
