@@ -18,6 +18,8 @@
     <color name="ws_text_secondary">#A3B0C2</color>
     <color name="ws_text_muted">#7B8AA0</color>
 
+    <color name="ws_qr_corner">#FF4DA3FF</color>
+
     <color name="ws_danger">#FF8A8A</color>
     <color name="ws_danger_soft">#401818</color>
 

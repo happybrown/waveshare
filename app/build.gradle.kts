@@ -106,6 +106,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // QR pairing (pure Java, API 14+, no Play Services): encode my address as a QR, decode scanned codes.
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("org.json:json:20240303")
 
     testImplementation("junit:junit:4.13.2")

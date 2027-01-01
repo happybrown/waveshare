@@ -4,4 +4,9 @@
     <style name="Theme.WaveShare" parent="Base.Theme.WaveShare">
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- Scanner over a black camera backdrop: status bar icons stay light in both themes. -->
+    <style name="Theme.WaveShare.Scanner" parent="Theme.WaveShare">
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

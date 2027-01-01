@@ -18,6 +18,9 @@
     <color name="ws_text_secondary">#64748B</color>
     <color name="ws_text_muted">#94A3B8</color>
 
+    <!-- Bright viewfinder corner over the camera preview (same in light and dark) -->
+    <color name="ws_qr_corner">#FF4DA3FF</color>
+
     <color name="ws_danger">#DC2626</color>
     <color name="ws_danger_soft">#FEE2E2</color>
 

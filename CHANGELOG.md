@@ -3,6 +3,16 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.20.0] - 2027-01-01
+### Added
+- **QR 코드 페어링 (`pairing/`)**: `주변 공유` 패널에 **내 QR 보기**와 **QR 스캔 연결**을 추가했습니다.
+  - 페어링 링크는 `waveshare://pair?v=1&ip=<ip>&port=<port>&name=<urlencoded>&t=<optional token>` 형식이고, 순수 로직 `QrPairingUri`가 엄격하게 검증합니다(다른 스킴·포트 `0`/`70000`/문자·빈 IP·호스트 이름·제어 문자·잘못된 `%` 인코딩·과도한 길이·중복 키 거부, 기존 `192.168.x.x:port`·`[fe80::...]:port` 주소 호환). IPv4/IPv6, 한글·공백·이모지 기기 이름이 퍼센트 인코딩으로 그대로 왕복합니다.
+  - **내 QR 보기**: Ocean 톤 중앙 모달에 고대비 흑백 QR(`QrCodeBitmap`, 흰색 Quiet Zone 4모듈 포함이라 다크 모드에서도 스캔 가능) + 기기 이름 + `ip:port` + **주소 복사**. `주변 공유`가 꺼져 있거나 Wi-Fi가 없으면 안내합니다.
+  - **QR 스캔 연결**: 누를 때만 `CAMERA` 권한을 요청하고(거절 시 **주소로 직접 연결**·**앱 설정** 안내), `QrScannerActivity`가 프레임워크 `Camera` 프리뷰 + `SurfaceView` + `PlanarYUVLuminanceSource` + `HybridBinarizer` + `MultiFormatReader`로 직접 디코딩합니다(API 22~35, Play 서비스 불필요). 연속 오토포커스, 플래시 토글, 화면 회전 시 프리뷰 방향 재설정, 둥근 스캔 프레임 오버레이, 1회 진동, WaveShare 페어링 코드가 아닐 때의 안내 배너를 포함합니다.
+  - 스캔 결과는 기존 IP 직접 연결 파이프라인을 그대로 타며, 키 교환(ECDH P-256 + HKDF + AES-256-GCM)과 6자리 SAS 수락/거절은 변경 없이 그대로 거칩니다. QR의 기기 이름은 표시용 라벨로만 씁니다.
+  - 의존성: `com.google.zxing:core:3.5.3`(순수 Java, API 14+). `CAMERA`·`VIBRATE` 권한과 `android.hardware.camera(.*)` `required=false` 특성 선언으로 카메라 없는 기기에서도 설치됩니다.
+  - 단위 테스트 `QrPairingUriTest` 27개 추가(전체 253개). `lintDebug` 0 errors · `NewApi` 0건.
+
 ## [0.7.0] - 2026-12-29
 ### Changed
 - **Launcher icon**: Replaced vector icon with the new WaveShare wave-and-folder commercial icon across `mdpi`~`xxxhdpi` (`ic_launcher.png` / `ic_launcher_round.png`) and API 26+ adaptive icons (`ic_launcher_fg_art.png`).

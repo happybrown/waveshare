@@ -42,6 +42,20 @@
     <!-- In-app update: hand a downloaded release APK to Android's package installer -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- QR pairing: camera is only requested when the user taps "QR 스캔 연결" -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Cameras are optional so tablets without one (and emulators) can still install WaveShare -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.flash"
+        android:required="false" />
+
     <application
         android:name=".WaveShareApp"
         android:allowBackup="false"
@@ -85,6 +99,15 @@
             android:exported="false"
             android:label="@string/settings"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- QR pairing scanner: camera preview + decode, returns the scanned text to MainActivity.
+             Rotation is handled in place (preview restarts with the new display orientation). -->
+        <activity
+            android:name=".pairing.QrScannerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/qr_scanner_title"
+            android:theme="@style/Theme.WaveShare.Scanner" />
 
         <service
             android:name=".service.TransferForegroundService"
