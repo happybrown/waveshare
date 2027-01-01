@@ -11,8 +11,9 @@ import androidx.core.view.WindowInsetsCompat
  * With soft navigation buttons the bottom inset is the button bar's height; with
  * gesture navigation it is only the gesture strip; with the bars hidden it is zero.
  * The same applies to the status bar on top. Original padding is preserved and the
- * listener re-runs whenever the bars change (rotation, navigation mode switch,
- * keyboard), so the layout always matches the device's current bars.
+ * listener re-runs whenever the bars change (rotation, navigation mode switch),
+ * so the layout always matches the device's current bars. The IME inset is not
+ * included: the window resizes for the keyboard instead.
  */
 object SystemBarInsets {
 
@@ -22,7 +23,9 @@ object SystemBarInsets {
         val initialRight = root.paddingRight
         val initialBottom = root.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             view.setPadding(
                 initialLeft + bars.left,
                 initialTop + bars.top,
