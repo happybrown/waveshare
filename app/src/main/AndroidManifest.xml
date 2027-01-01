@@ -12,6 +12,7 @@
     <!-- Foreground transfer service (API 28+ / 34+) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Wi-Fi discovery on Android 13+ without location permission -->
@@ -38,6 +39,9 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+
+    <!-- Built-in image viewer: "배경화면으로 설정" -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
 
     <!-- In-app update: hand a downloaded release APK to Android's package installer -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -95,6 +99,65 @@
             android:label="@string/files_title" />
 
         <activity
+            android:name=".ui.viewer.ImageViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_image"
+            android:theme="@style/Theme.WaveShare.Viewer" />
+
+        <activity
+            android:name=".ui.viewer.TextViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_text"
+            android:theme="@style/Theme.WaveShare.Viewer"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.viewer.HexViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_hex"
+            android:theme="@style/Theme.WaveShare.Viewer"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.viewer.PdfViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_pdf"
+            android:theme="@style/Theme.WaveShare.Viewer"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.viewer.BookViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_book"
+            android:theme="@style/Theme.WaveShare.Viewer" />
+
+        <activity
+            android:name=".ui.viewer.MediaViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_media"
+            android:theme="@style/Theme.WaveShare.Viewer"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
+        <activity
+            android:name=".ui.viewer.FontViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_font"
+            android:theme="@style/Theme.WaveShare.Viewer"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.viewer.ApkInfoActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_apk"
+            android:theme="@style/Theme.WaveShare.Viewer" />
+
+        <activity
+            android:name=".ui.viewer.HtmlViewerActivity"
+            android:exported="false"
+            android:label="@string/viewer_title_html"
+            android:theme="@style/Theme.WaveShare.Viewer" />
+
+        <activity
             android:name=".ui.SettingsActivity"
             android:exported="false"
             android:label="@string/settings"
@@ -113,6 +176,16 @@
             android:name=".service.TransferForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Built-in media viewer: Media3 session keeps audio playing in the background. -->
+        <service
+            android:name=".ui.viewer.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!-- In-app update: receives the package installer's answer to a PackageInstaller session
              committed by UpdateInstaller (PendingIntent broadcast, so it stays unexported). -->

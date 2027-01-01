@@ -58,6 +58,7 @@ import com.waveshare.app.util.ArchiveItemInfo
 import com.waveshare.app.util.ArchiveKind
 import com.waveshare.app.util.ArchiveTree
 import com.waveshare.app.util.CompressLevel
+import com.waveshare.app.viewer.ViewerLauncher
 import com.waveshare.app.util.TarReader
 import com.waveshare.app.util.ConflictPolicy
 import com.waveshare.app.util.FileEntryInfo
@@ -2093,6 +2094,8 @@ class FilesActivity : AppCompatActivity() {
 
     private fun preview(entry: Entry) {
         recordRecent(entry)
+        // Image files open in the full-screen viewer (swipe, zoom, GIF, SVG, edit).
+        if (ViewerLauncher.fromEntries(this, entries, entry, zipSource?.uri)) return
         when (FileNames.categoryOf(entry.name, entry.mime)) {
             "image" -> {
                 val image = ImageView(this).apply {
