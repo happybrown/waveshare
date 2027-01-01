@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -56,6 +55,7 @@ class HexViewerActivity : AppCompatActivity() {
     private var bytes: ByteArray = ByteArray(0)
     private var page = 0
     private var pageCount = 1
+    private var pageNav: ViewerChrome.NavButtons? = null
     private var group = 1
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,25 +82,10 @@ class HexViewerActivity : AppCompatActivity() {
             setBackgroundColor(0xFF0E1116.toInt())
         }
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
-        pageView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
-            textSize = 12f
-        }
-        topBar.addView(pageView)
+        val top = ViewerChrome.topBar(this, "") { finish() }
+        topBar = top.view
+        titleView = top.title
+        pageView = top.addPill()
         root.addView(topBar)
 
         progress = ProgressBar(this).apply {
@@ -124,30 +109,19 @@ class HexViewerActivity : AppCompatActivity() {
         scroll.addView(hScroll)
         root.addView(scroll)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-        }
-        bottomBar.addView(barButton("◀") { changePage(-1) })
-        bottomBar.addView(barButton("▶") { changePage(1) })
-        bottomBar.addView(barButton(getString(R.string.viewer_hex_goto)) { showGoto() })
-        bottomBar.addView(barButton(getString(R.string.viewer_find)) { showFind() })
-        bottomBar.addView(barButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this)
+        bottomBar = bottom.view
+        val prev = bottom.icon(R.drawable.ic_chevron_left, getString(R.string.viewer_prev_page)) { changePage(-1) }
+        val next = bottom.icon(R.drawable.ic_chevron_right, getString(R.string.viewer_next_page)) { changePage(1) }
+        pageNav = ViewerChrome.NavButtons(prev, next)
+        pageNav?.update(false, false)
+        bottom.text(getString(R.string.viewer_hex_goto)) { showGoto() }
+        bottom.text(getString(R.string.viewer_find)) { showFind() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
 
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -235,6 +209,7 @@ class HexViewerActivity : AppCompatActivity() {
         if (bytes.isEmpty()) sb.append(getString(R.string.viewer_hex_empty))
         textView.text = sb.toString()
         pageView.text = "${page + 1} / $pageCount"
+        pageNav?.update(page > 0, page < pageCount - 1)
         scroll.scrollTo(0, 0)
     }
 

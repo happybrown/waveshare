@@ -12,7 +12,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -178,34 +177,16 @@ class ImageViewerActivity : AppCompatActivity() {
         }
         root.addView(pager)
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
-        }
-        topBar.addView(textButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(
-            titleView,
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) }
-        )
-        counterView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
-            textSize = 13f
-        }
-        topBar.addView(counterView)
+        val top = ViewerChrome.topBar(this, "", scrim = true) { finish() }
+        topBar = top.view
+        topBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
+        titleView = top.title
+        counterView = top.addPill()
         root.addView(topBar)
 
         bottomContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundResource(R.drawable.bg_viewer_scrim_bottom)
             layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
         }
         stripScroll = HorizontalScrollView(this).apply {
@@ -221,36 +202,23 @@ class ImageViewerActivity : AppCompatActivity() {
         bottomContainer.addView(stripScroll)
 
         infoView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
+            setTextColor(0xFFC7CFD9.toInt())
             textSize = 12f
             setPadding(dp(12), 0, dp(12), dp(2))
         }
         bottomContainer.addView(infoView)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), 0, dp(4), dp(4))
-        }
-        bottomBar.addView(textButton(getString(R.string.viewer_share)) { shareCurrent() })
-        bottomBar.addView(textButton(getString(R.string.viewer_edit)) { showEditMenu() })
-        bottomBar.addView(textButton(getString(R.string.viewer_info)) { showInfo() })
-        bottomBar.addView(textButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this, transparent = true)
+        bottomBar = bottom.view
+        bottom.text(getString(R.string.viewer_share)) { shareCurrent() }
+        bottom.text(getString(R.string.viewer_edit)) { showEditMenu() }
+        bottom.text(getString(R.string.viewer_info)) { showInfo() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         bottomContainer.addView(bottomBar)
         root.addView(bottomContainer)
 
         return root
     }
-
-    private fun textButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 

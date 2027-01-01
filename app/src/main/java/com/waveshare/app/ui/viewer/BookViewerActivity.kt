@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -51,6 +50,7 @@ class BookViewerActivity : AppCompatActivity() {
 
     private var sections: List<EpubReader.Section> = emptyList()
     private var section = 0
+    private var sectionNav: ViewerChrome.NavButtons? = null
     private var bookTitle = ""
     private var loaded = false
 
@@ -92,25 +92,10 @@ class BookViewerActivity : AppCompatActivity() {
     private fun buildRoot(): View {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
-        sectionView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
-            textSize = 12f
-        }
-        topBar.addView(sectionView)
+        val top = ViewerChrome.topBar(this, "") { finish() }
+        topBar = top.view
+        titleView = top.title
+        sectionView = top.addPill()
         root.addView(topBar)
 
         progress = ProgressBar(this).apply {
@@ -130,30 +115,19 @@ class BookViewerActivity : AppCompatActivity() {
         scroll.addView(textView)
         root.addView(scroll)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-        }
-        bottomBar.addView(barButton("◀") { changeSection(-1) })
-        bottomBar.addView(barButton("▶") { changeSection(1) })
-        bottomBar.addView(barButton(getString(R.string.viewer_toc)) { showToc() })
-        bottomBar.addView(barButton(getString(R.string.viewer_view)) { showViewMenu() })
-        bottomBar.addView(barButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this)
+        bottomBar = bottom.view
+        val prev = bottom.icon(R.drawable.ic_chevron_left, getString(R.string.viewer_prev_section)) { changeSection(-1) }
+        val next = bottom.icon(R.drawable.ic_chevron_right, getString(R.string.viewer_next_section)) { changeSection(1) }
+        sectionNav = ViewerChrome.NavButtons(prev, next)
+        sectionNav?.update(false, false)
+        bottom.text(getString(R.string.viewer_toc)) { showToc() }
+        bottom.text(getString(R.string.viewer_view)) { showViewMenu() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
 
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -225,6 +199,7 @@ class BookViewerActivity : AppCompatActivity() {
     private fun render() {
         val s = sections.getOrNull(section) ?: return
         sectionView.text = "${section + 1} / ${sections.size}"
+        sectionNav?.update(section > 0, section < sections.lastIndex)
         textView.text = s.text
         scroll.scrollTo(0, 0)
     }

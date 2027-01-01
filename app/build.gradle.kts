@@ -1,3 +1,12 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,10 +19,38 @@ val appVersionCode = appVersion.substringBefore('-').split('.').map { it.toIntOr
 }.coerceAtLeast(1)
 
 // Bundle the repo CHANGELOG.md as an asset so Settings can show past changes offline.
-val copyChangelog by tasks.registering(Copy::class) {
-    from(rootProject.file("CHANGELOG.md"))
-    into(layout.buildDirectory.dir("generated/changelogAssets"))
+//
+// v0.26.0 shipped without assets/CHANGELOG.md: passing a Copy TaskProvider to
+// assets.srcDir(...) is not wired into AGP 8's asset merge, so the file was never packaged.
+// A task with one @OutputDirectory registered through the variant API is merged for real.
+abstract class CopyChangelogAsset : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val sourceFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dir = outputDir.get().asFile
+        dir.mkdirs()
+        sourceFile.get().asFile.copyTo(File(dir, "CHANGELOG.md"), overwrite = true)
+    }
 }
+
+val copyChangelog = tasks.register<CopyChangelogAsset>("copyChangelog") {
+    sourceFile.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
+    outputDir.set(layout.buildDirectory.dir("generated/changelogAssets"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(copyChangelog, CopyChangelogAsset::outputDir)
+    }
+}
+
+tasks.named("preBuild") { dependsOn(copyChangelog) }
 
 android {
     namespace = "com.waveshare.app"
@@ -88,12 +125,6 @@ android {
 
     buildFeatures {
         viewBinding = true
-    }
-
-    sourceSets {
-        getByName("main") {
-            assets.srcDir(copyChangelog)
-        }
     }
 
     compileOptions {

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -69,23 +68,11 @@ class HtmlViewerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
         }
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
+        val top = ViewerChrome.topBar(this, "") { finish() }
+        topBar = top.view
+        titleView = top.title
         if (items.size > 1) {
-            topBar.addView(barButton("‹", 22f) { moveTo(index - 1) })
-            topBar.addView(barButton("›", 22f) { moveTo(index + 1) })
+            top.addNav({ moveTo(index - 1) }, { moveTo(index + 1) })
         }
         root.addView(topBar)
 
@@ -127,29 +114,16 @@ class HtmlViewerActivity : AppCompatActivity() {
         }
         root.addView(web)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-        }
-        bottomBar.addView(barButton("A+") { setZoom(textZoom + 10) })
-        bottomBar.addView(barButton("A-") { setZoom(textZoom - 10) })
-        bottomBar.addView(barButton(getString(R.string.viewer_share)) { shareCurrent() })
-        bottomBar.addView(barButton(getString(R.string.viewer_open_with)) { openWithCurrent() })
-        bottomBar.addView(barButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this)
+        bottomBar = bottom.view
+        bottom.text("A+") { setZoom(textZoom + 10) }
+        bottom.text("A-") { setZoom(textZoom - 10) }
+        bottom.text(getString(R.string.viewer_share)) { shareCurrent() }
+        bottom.text(getString(R.string.viewer_open_with)) { openWithCurrent() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
