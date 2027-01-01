@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * broadcast. SDK guards (WaveShare supports API 22~35):
  *  - PackageInstaller sessions: API 21+ (fine on minSdk 22)
  *  - SessionParams.setRequireUserAction / USER_ACTION_NOT_REQUIRED: API 31+
+ *  - SessionParams.setPackageSource / PACKAGE_SOURCE_OTHER: API 33+
  *  - PendingIntent.FLAG_MUTABLE: API 31+ (from Android 12 every PendingIntent needs a
  *    mutability flag, and the installer writes its status into this one's extras)
  *  - canRequestPackageInstalls(): API 26+ (UpdateSheet.canInstall)
@@ -94,6 +95,12 @@ object UpdateInstaller {
         // the installer itself asks for.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        // API 33+: record where the APK came from. WaveShare updates itself from its GitHub
+        // release, not from an app store, so the session is marked as another source (same as
+        // BusEta's installer).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_OTHER)
         }
         val sessionId = try {
             installer.createSession(params)

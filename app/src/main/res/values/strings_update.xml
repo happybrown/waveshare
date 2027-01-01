@@ -55,4 +55,10 @@
     <string name="update_install_incompatible">이 기기와 호환되지 않는 업데이트예요.</string>
     <string name="update_install_invalid">설치 파일이 올바르지 않아요. 다시 다운로드해 주세요.</string>
     <string name="update_install_failed">설치를 마치지 못했어요. 다시 시도해 주세요.</string>
+
+    <!-- Update complete notice (PackageReplacedReceiver ← ACTION_MY_PACKAGE_REPLACED) -->
+    <string name="update_replaced_channel">WaveShare 업데이트</string>
+    <string name="update_replaced_title">WaveShare 업데이트 완료</string>
+    <string name="update_replaced_body">새 버전(v%1$s)이 설치됐어요. 탭해서 바로 열기</string>
+    <string name="update_replaced_body_generic">새 버전이 설치됐어요. 탭해서 바로 열기</string>
 </resources>

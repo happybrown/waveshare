@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.20.1] - 2027-01-01
+### Added
+- **업데이트 완료 알림 (`update/PackageReplacedReceiver`)**: 인앱 업데이트로 앱이 새 버전으로 바뀌면 시스템이 보내는 `ACTION_MY_PACKAGE_REPLACED`를 받아 **`WaveShare 업데이트 완료`** / **`새 버전(vX.Y.Z)이 설치됐어요. 탭해서 바로 열기`** 알림을 띄운다. 탭하면 `MainActivity`가 새 태스크로 열리며(`FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`, `FLAG_UPDATE_CURRENT` + API 23+ `FLAG_IMMUTABLE`), 알림은 자동으로 사라진다(`setAutoCancel`).
+  - 전용 저소음 채널 `waveshare_update`(`IMPORTANCE_LOW`, API 26+)와 알림 ID `1003`을 쓰며, 리시버는 manifest에 `exported="false"`로 등록한다(시스템 방송 전용).
+  - API 33+에서는 `POST_NOTIFICATIONS` 권한이 허용된 경우에만 알림을 띄우고, 미허용이면 조용히 건너뛴다. API 22~35 호환(`NewApi` 0건).
+  - 순수 로직 `PackageReplacedLogic`(액션 일치·권한 게이트·PendingIntent 플래그·문구 선택)을 `PackageReplacedReceiverTest` 6개로 검증한다.
+- **설치 세션 출처 표시 (`UpdateInstaller`)**: API 33+에서 `SessionParams.setPackageSource(PACKAGE_SOURCE_OTHER)`로 세션 출처를 기록한다(BusEta와 동일).
+
 ## [0.20.0] - 2027-01-01
 ### Added
 - **QR 코드 페어링 (`pairing/`)**: `주변 공유` 패널에 **내 QR 보기**와 **QR 스캔 연결**을 추가했습니다.
