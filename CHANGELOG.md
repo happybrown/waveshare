@@ -3,6 +3,20 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.28.0] - 2027-01-01
+### Added
+- **턴테이블 음악 플레이어 UI (`ui/viewer/MusicPlayerUi`, `TurntableView`, `WaveformSeekView`, `SpeedSliderView`, `AudioMetadataReader`, `MediaViewerActivity`)**: 오디오(음악) 파일을 열면 영상용 `PlayerView` 대신 전용 음악 플레이어 화면으로 열립니다. 영상 재생 UI·기존 `PlaybackService`·`ViewerSource`/캐시·ZIP 재생목록·이어보기·보안 원칙은 그대로입니다.
+  - **상단 바**(딥 다크 `#0B0B0F`): 아래 꺾쇠 닫기(48dp), 가운데 `재생 중` + 폴더/아카이브/출처 이름(`ZIP` 폴백), 오른쪽 ⓘ 정보(파일 정보·공유·다른 앱으로 열기).
+  - **히어로 턴테이블 (`TurntableView`, 순수 Android Canvas)**: 흰 데크 카드·경첩·그루브/광택 바이닐·중앙 원형 앨범 아트(임베드 커버, 없으면 브랜드 그라데이션 음표 라벨)·피벗 톤암(컬러 스트라이프 카트리지). 재생 중 LP가 부드럽게 회전(12초/바퀴)하고 톤암이 음반 위로 스윙(15°), 일시정지 시 LP 정지 + 톤암 파킹 복귀. `onPause`/`onStop`/`onDestroy`/detach에서 애니메이터를 취소해 누수 없음.
+  - **곡 정보**: 25sp 굵은 제목 단일 줄 가로 마퀴, 아티스트·앨범명. `MediaMetadataRetriever`로 백그라운드 추출(`release()` finally, 태그 없으면 파일명/폴더명 폴백, 커버 아트는 320px 이하로 샘플링, ZIP 엔트리는 캐시 파일에서 읽음).
+  - **그라데이션 파형 스크럽바 (`WaveformSeekView`)**: 라운드 막대 44개 — 재생 구간 시안→블루, 미재생 구간 바이올렛→로즈→앰버, 현재 위치는 글로우가 있는 흰 둥근 썸. 탭·드래그 탐색, 왼쪽 경과 `0:36` / 오른쪽 남은 `-5:18`(tnum). 파형은 파일 해시 기반 결정론적 생성이라 대용량 파일·ZIP에서도 I/O·OOM 위험이 없습니다.
+  - **트랜스포트**: 셔플(켜짐 시 퍼플 강조), 이전/다음 곡, `#4E8CFF → #9B5CFF → #D96BFF` 그라데이션 원형 재생/일시정지 버튼(84dp, 외곽 링·리플), 반복 OFF → ALL → ONE(아이콘 변경 + 강조).
+  - **유틸리티 줄**: `-10s`/`+10s`, 배속 캡슐(`1×` 라벨 탭 → 0.75×/1.0×/1.25×/1.5×/2.0× 선택, 캡슐 안 미니 슬라이더 드래그 0.05× 스냅), 취침 타이머(끄기/10/20/30/60분/이 곡이 끝나면 — 활성 시 강조·남은 시간 설명·만료 시 자동 일시정지), 재생목록 바텀시트(현재 곡 강조, 탭하면 즉시 이동).
+  - **재생 연동**: 셔플 순서(현재 곡부터 결정론적 셔플), 반복 순환, 곡 끝 자동 넘김(한 곡 반복·전체 반복·큐 끝 정지·취침 타이머 우선), 이어보기 위치 저장 유지, 미디어 알림에서 다시 열었을 때 플레이어 배속 동기화.
+- 순수 로직 `AudioPlayerLogic` + 단위 테스트 `AudioPlayerLogicTest` 44개 추가(전체 391개): 시간/남은 시간/카운트다운 포맷, 반복 순환, 선형·셔플 인덱스(자동/수동, 반복별), 셔플 순서 생성, 탐색·진행률, 배속 클램프/스냅/포맷/슬라이더 매핑, 취침 타이머, 결정론적 파형 생성·정규화, 파일명/폴더/아카이브/태그 폴백.
+### Changed
+- 오디오 파일은 전용 음악 플레이어 UI, 영상 파일은 기존 영상 UI로 열립니다. 음악 화면의 시트(정보·배속·취침 타이머·재생목록)는 앱 테마와 무관하게 어두운 `Theme.WaveShare.MusicSheet`를 사용합니다.
+
 ## [0.27.0] - 2027-01-01
 ### Fixed
 - **변경 내역이 앱에 포함되지 않던 문제 수정 (`app/build.gradle.kts`)**: v0.26.0에서 `assets/CHANGELOG.md`가 APK에 빠져 "이전 변경 내역"이 항상 비어 있었습니다. Copy 태스크를 `assets.srcDir(...)`에 넘기는 방식은 AGP 8의 자산 병합에 반영되지 않아, `@OutputDirectory`를 가진 `copyChangelog` 태스크를 variant API(`variant.sources.assets.addGeneratedSourceDirectory`)로 연결했습니다. `assembleDebug` APK 안에 `assets/CHANGELOG.md`(28,167 bytes)가 실제로 포함됨을 확인했습니다.

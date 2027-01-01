@@ -403,6 +403,47 @@
     <string name="viewer_media_resize_fill">늘이기</string>
     <string name="viewer_media_error">재생기를 열지 못했어요</string>
 
+    <!-- Music (audio-only) player: v0.28.0 turntable UI -->
+    <string name="viewer_music_now_playing">재생 중</string>
+    <string name="viewer_music_close">음악 플레이어 닫기</string>
+    <string name="viewer_music_source_zip">ZIP</string>
+    <string name="viewer_music_source_default">내 기기</string>
+    <string name="viewer_music_play">재생</string>
+    <string name="viewer_music_pause">일시정지</string>
+    <string name="viewer_music_prev">이전 곡</string>
+    <string name="viewer_music_next">다음 곡</string>
+    <string name="viewer_music_shuffle">셔플</string>
+    <string name="viewer_music_shuffle_on">셔플 켜짐</string>
+    <string name="viewer_music_shuffle_off">셔플 꺼짐</string>
+    <string name="viewer_music_shuffle_on_toast">셔플을 켰어요</string>
+    <string name="viewer_music_shuffle_off_toast">셔플을 껐어요</string>
+    <string name="viewer_music_repeat_off">반복 꺼짐</string>
+    <string name="viewer_music_repeat_all">전체 반복</string>
+    <string name="viewer_music_repeat_one">한 곡 반복</string>
+    <string name="viewer_music_rewind_10">10초 뒤로</string>
+    <string name="viewer_music_forward_10">10초 앞으로</string>
+    <string name="viewer_music_speed">재생 속도</string>
+    <string name="viewer_music_speed_desc">재생 속도 %1$s</string>
+    <string name="viewer_music_speed_choice">배속 선택</string>
+    <string name="viewer_music_speed_default">%1$s (기본)</string>
+    <string name="viewer_music_sleep">취침 타이머</string>
+    <string name="viewer_music_sleep_remaining_desc">취침 타이머, %1$s 남음</string>
+    <string name="viewer_music_sleep_track_desc">취침 타이머, 이 곡이 끝나면 정지</string>
+    <string name="viewer_music_sleep_remaining_title">취침 타이머 · %1$s 남음</string>
+    <string name="viewer_music_sleep_off">끄기</string>
+    <string name="viewer_music_sleep_minutes">%1$d분 후</string>
+    <string name="viewer_music_sleep_track_end">이 곡이 끝나면</string>
+    <string name="viewer_music_sleep_set_minutes">%1$d분 후 재생을 멈춰요</string>
+    <string name="viewer_music_sleep_set_track">이 곡이 끝나면 재생을 멈춰요</string>
+    <string name="viewer_music_sleep_cleared">취침 타이머를 껐어요</string>
+    <string name="viewer_music_sleep_done">취침 타이머가 끝나 재생을 멈췄어요</string>
+    <string name="viewer_music_playlist">재생목록</string>
+    <string name="viewer_music_playlist_title">재생목록 (%1$d곡)</string>
+    <string name="viewer_music_info_menu_title">곡 정보</string>
+    <string name="viewer_info_duration">재생 시간</string>
+    <string name="viewer_info_artist">아티스트</string>
+    <string name="viewer_info_album">앨범</string>
+
     <string name="viewer_title_font">폰트 보기</string>
     <string name="viewer_title_apk">APK 정보</string>
     <string name="viewer_title_html">HTML 보기</string>

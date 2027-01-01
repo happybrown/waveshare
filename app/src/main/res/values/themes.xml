@@ -58,6 +58,22 @@
         <item name="android:navigationBarColor">@android:color/black</item>
     </style>
 
+    <!-- Music player overlays (queue, speed, sleep timer, info): always-dark Material sheet
+         on the #0B0B0F player, independent of the app's day/night setting. -->
+    <style name="Theme.WaveShare.MusicSheet" parent="Theme.WaveShare">
+        <item name="colorSurface">@color/ws_music_sheet</item>
+        <item name="colorSurfaceContainerLow">@color/ws_music_sheet</item>
+        <item name="colorSurfaceContainer">@color/ws_music_sheet</item>
+        <item name="colorSurfaceContainerHigh">@color/ws_music_sheet_high</item>
+        <item name="colorSurfaceContainerHighest">@color/ws_music_sheet_high</item>
+        <item name="colorOnSurface">#FFF3F4F8</item>
+        <item name="colorOnSurfaceVariant">#FFA9AEC0</item>
+        <item name="colorPrimary">#FFA78BFF</item>
+        <item name="colorOnPrimary">#FF0B0B0F</item>
+        <item name="colorOutlineVariant">#FF2B2F40</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
     <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">
         <item name="android:minHeight">50dp</item>
         <item name="android:insetTop">0dp</item>
