@@ -108,6 +108,21 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // QR pairing (pure Java, API 14+, no Play Services): encode my address as a QR, decode scanned codes.
     implementation("com.google.zxing:core:3.5.3")
+    // Built-in viewers (image first; media3 1.8.0 = last version with minSdk 21 for Galaxy Tab A6)
+    implementation("androidx.viewpager2:viewpager2:1.1.0")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    implementation("io.coil-kt:coil:2.7.0")
+    implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("io.coil-kt:coil-video:2.7.0")
+    implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.davemorrissey.labs:subsampling-scale-image-view:3.10.0")
+    implementation("io.noties.markwon:core:4.6.2")
+    implementation("org.jsoup:jsoup:1.24.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Media3 1.8.0 is the last release with minSdk 21 (1.9.0 needs 23); works on API 22.
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("androidx.media3:media3-session:1.8.0")
     testImplementation("org.json:json:20240303")
 
     testImplementation("junit:junit:4.13.2")

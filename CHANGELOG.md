@@ -3,6 +3,19 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.25.0] - 2027-01-01
+### Added
+- **파일 뷰어 모음 (사진·텍스트·HEX·PDF·EPUB·오피스·미디어·폰트·APK·HTML)** — 파일 목록에서 파일을 누르면 외부 앱 대신 WaveShare 안에서 바로 열린다. 갤럭시 탭 A6(안드로이드 5.1.1, API 22)까지 지원한다.
+  - **사진 뷰어 (`ui/viewer/ImageViewerActivity`)**: 폴더의 사진을 옆으로 넘기며 보기(ViewPager2), 핀치·더블탭 확대(SubsamplingScaleImageView), GIF(Coil gif)·SVG(AndroidSVG), 아래 썸네일 띠, 슬라이드쇼, EXIF 정보, 회전·좌우/상하 반전·2048/1080px 줄이기·품질 80 압축 사본 저장, 나란히 비교, 배경화면 설정, 공유·다른 앱으로 열기. 편집 결과는 시스템 파일 선택기로 원하는 곳에 저장한다.
+  - **텍스트 뷰어 (`TextViewerActivity`)**: UTF-8/CP949/EUC-KR 자동 감지와 인코딩 수동 전환, 2MB까지 2만 자씩 쪽 나누기, 찾기 강조, 글자 크기 10~28, 고정폭/세리프, 테마 4종, 줄 번호, Markdown(Markwon)·HTML·JSON 예쁘게·CSV/TSV 표 보기, TTS 읽어주기, 자동 스크롤, 이어보기, 북마크, 통계, 복사, 인쇄, 공유.
+  - **HEX 뷰어 (`HexViewerActivity`)**: 16바이트 행(오프셋·HEX·ASCII), 1/2/4/8바이트 묶음, 16진수 오프셋 이동, HEX 바이트/글자 찾기, 8MB까지.
+  - **PDF 뷰어 (`PdfViewerActivity`)**: 프레임워크 PdfRenderer 페이지 렌더 + 확대, 페이지 이동, PdfBox-Android 텍스트 찾기. 비밀번호 PDF는 안내 후 다른 앱으로 넘긴다.
+  - **EPUB·오피스 (`BookViewerActivity`, `EpubReader`, `OfficeText`)**: EPUB 목차·챕터 이동, DOCX/XLSX/PPTX 글자 추출(순수 zip+정규식, POI 없음), 글자 크기·테마.
+  - **미디어 (`MediaViewerActivity`, `PlaybackService`)**: Media3 1.8.0(API 22 지원 마지막 버전) ExoPlayer, 같은 폴더 재생목록, 배속 0.5~2×, 자막 트랙 선택, 화면비 3종, 이어보기(95% 넘으면 초기화), 음악은 MediaSessionService로 백그라운드 재생.
+  - **폰트·APK·HTML (`FontViewerActivity`, `ApkInfoActivity`, `HtmlViewerActivity`)**: 폰트 샘플 문장 미리보기, APK 이름·패키지·버전·SDK·권한·아이콘, HTML은 파일 접근 막은 WebView로 보기.
+  - 공용: `viewer/ViewerKind`(형식 분기), `ViewerSession`(같은 폴더 목록), `ViewerSource`(ZIP 엔트리·content URI 캐시 추출), `ViewerLauncher`. ZIP 안의 파일도 열린다.
+  - 단위 테스트 26개 추가(전체 311개): ViewerKind·ImageSampling·TextChunker·HexDump·EpubReader·OfficeText.
+
 ## [0.20.3] - 2027-01-01
 ### Fixed
 - **업데이트 시트 프로그레스바 표시 (`res/layout/sheet_update.xml`, `update/UpdateSheet`, `update/UpdateProgress`)**: 인앱 업데이트 중 진행률이 BusEta 수준으로 분명하게 보이지 않던 문제를 고쳤다.
