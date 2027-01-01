@@ -34,7 +34,6 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -1364,66 +1363,77 @@ class FilesActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Bottom-bar 더보기 popup: keeps every existing action reachable without a clunky dialog. */
+    /** Bottom-bar 더보기 action sheet: keeps every existing action reachable. */
     private fun showSelectionMoreMenu() {
         val docs = docsInSelection()
         if (docs.isEmpty()) return
         val single = docs.singleOrNull()
-        val labels = mutableListOf<Pair<Int, () -> Unit>>()
+        val items = mutableListOf<ActionItem>()
+        fun add(
+            labelRes: Int,
+            iconRes: Int = 0,
+            destructive: Boolean = false,
+            action: () -> Unit,
+        ) {
+            items += ActionItem(
+                label = getString(labelRes),
+                iconRes = iconRes,
+                destructive = destructive,
+                onClick = action,
+            )
+        }
         if (mode == Mode.TRASH) {
-            labels += R.string.files_action_restore to { restoreFromTrash(docs) }
-            labels += R.string.files_action_delete_permanent to { confirmDelete(docs) }
-            labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
+            add(R.string.files_action_restore, R.drawable.ic_restore) { restoreFromTrash(docs) }
+            add(R.string.files_action_delete_permanent, R.drawable.ic_trash, destructive = true) { confirmDelete(docs) }
+            add(R.string.files_action_empty_trash, R.drawable.ic_trash, destructive = true) { confirmEmptyTrash() }
         } else if (mode == Mode.ZIP) {
             if (single != null && !single.isDirectory) {
-                labels += R.string.files_action_open to { preview(single) }
-                labels += R.string.files_action_open_with to { openArchiveEntry(single) }
+                add(R.string.files_action_open, R.drawable.ic_play_filled) { preview(single) }
+                add(R.string.files_action_open_with, R.drawable.ic_open_in_new) { openArchiveEntry(single) }
             }
-            labels += R.string.files_action_extract to { promptExtractSelected(docs) }
+            add(R.string.files_action_extract, R.drawable.ic_folder_open) { promptExtractSelected(docs) }
             if (single != null) {
-                labels += R.string.files_action_info to { showInfo(single) }
+                add(R.string.files_action_info, R.drawable.ic_info_circle) { showInfo(single) }
             }
         } else {
             if (single != null && !single.isDirectory) {
-                labels += R.string.files_action_open to { openFile(single) }
-                labels += R.string.files_action_open_with to { openWith(single) }
-                labels += R.string.files_action_preview to { preview(single) }
+                add(R.string.files_action_open, R.drawable.ic_play_filled) { openFile(single) }
+                add(R.string.files_action_open_with, R.drawable.ic_open_in_new) { openWith(single) }
+                add(R.string.files_action_preview, R.drawable.ic_visibility) { preview(single) }
             }
-            labels += R.string.files_action_send_waveshare to { sendViaWaveShare(docs) }
+            add(R.string.files_action_send_waveshare, R.drawable.ic_share_radar) { sendViaWaveShare(docs) }
             if (single != null) {
-                labels += R.string.files_action_rename to { promptRename(single) }
+                add(R.string.files_action_rename, R.drawable.ic_edit) { promptRename(single) }
             } else {
-                labels += R.string.files_action_batch_rename to { promptBatchRename(docs) }
+                add(R.string.files_action_batch_rename, R.drawable.ic_edit) { promptBatchRename(docs) }
             }
-            labels += R.string.files_action_compress to { compress(docs) }
+            add(R.string.files_action_compress, R.drawable.ic_archive) { compress(docs) }
             if (single != null && FileNames.isArchiveName(single.name)) {
-                labels += R.string.files_action_zip_contents to { openZipContents(single) }
-                labels += R.string.files_action_extract to { extract(single) }
+                add(R.string.files_action_zip_contents, R.drawable.ic_folder_open) { openZipContents(single) }
+                add(R.string.files_action_extract, R.drawable.ic_cat_download) { extract(single) }
             }
             if (single != null && single.isDirectory) {
-                labels += R.string.files_action_folder_size to { showFolderSize(single) }
+                add(R.string.files_action_folder_size, R.drawable.ic_folder) { showFolderSize(single) }
             }
             if (single != null) {
                 val fav = isFavorite(single.uri)
-                labels += (if (fav) R.string.files_action_unfavorite
-                else R.string.files_action_favorite) to { toggleFavorite(single) }
+                add(
+                    if (fav) R.string.files_action_unfavorite else R.string.files_action_favorite,
+                    R.drawable.ic_star,
+                ) { toggleFavorite(single) }
             }
             if (single != null) {
-                labels += R.string.files_action_info to { showInfo(single) }
+                add(R.string.files_action_info, R.drawable.ic_info_circle) { showInfo(single) }
             }
-            labels += R.string.files_action_trash to { onDeleteAction(docs) }
-            labels += R.string.files_action_delete_permanent to { confirmDelete(docs) }
+            add(R.string.files_action_trash, R.drawable.ic_trash) { onDeleteAction(docs) }
+            add(R.string.files_action_delete_permanent, R.drawable.ic_trash, destructive = true) { confirmDelete(docs) }
         }
-        if (labels.isEmpty()) return
-        val popup = PopupMenu(this, binding.btnActionMore)
-        labels.forEachIndexed { index, pair ->
-            popup.menu.add(0, index + 1, index, pair.first)
-        }
-        popup.setOnMenuItemClickListener { item ->
-            labels.getOrNull(item.itemId - 1)?.second?.invoke()
-            true
-        }
-        popup.show()
+        if (items.isEmpty()) return
+        WaveSheet.show(
+            activity = this,
+            items = items,
+            title = single?.name ?: getString(R.string.files_selected_count, docs.size),
+        )
     }
 
     private fun openZipContents(single: Entry) {
@@ -1924,29 +1934,32 @@ class FilesActivity : AppCompatActivity() {
 
     // ---- Options ----
 
-    /** Overflow menu behind the app bar "more" button. */
+    /** Overflow action sheet behind the app bar "more" button. */
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, binding.btnFilesOptions)
-        popup.menu.add(0, 1, 0, R.string.files_new_folder)
-        popup.menu.add(0, 2, 1, R.string.files_refresh)
-        popup.menu.add(0, 3, 2, R.string.files_home)
-        popup.menu.add(0, 4, 3, R.string.files_pick_root)
-        popup.menu.add(0, 5, 4, R.string.files_search_options)
-        popup.menu.add(0, 6, 5, R.string.files_options)
-        if (mode == Mode.TRASH) popup.menu.add(0, 7, 6, R.string.files_action_empty_trash)
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                1 -> promptNewFolder()
-                2 -> refresh()
-                3 -> { mode = Mode.HOME; selected.clear(); refresh() }
-                4 -> rootPicker.launch(rootUri)
-                5 -> showSearchOptions()
-                6 -> showOptions()
-                7 -> confirmEmptyTrash()
-            }
-            true
+        val items = mutableListOf(
+            ActionItem(getString(R.string.files_new_folder), R.drawable.ic_add_folder) { promptNewFolder() },
+            ActionItem(getString(R.string.files_refresh), R.drawable.ic_refresh) { refresh() },
+            ActionItem(getString(R.string.files_home), R.drawable.ic_folder) {
+                mode = Mode.HOME
+                selected.clear()
+                refresh()
+            },
+            ActionItem(getString(R.string.files_pick_root), R.drawable.ic_device) { rootPicker.launch(rootUri) },
+            ActionItem(getString(R.string.files_search_options), R.drawable.ic_search) { showSearchOptions() },
+            ActionItem(getString(R.string.files_options), R.drawable.ic_settings) { showOptions() },
+        )
+        if (mode == Mode.TRASH) {
+            items += ActionItem(
+                getString(R.string.files_action_empty_trash),
+                R.drawable.ic_trash,
+                destructive = true,
+            ) { confirmEmptyTrash() }
         }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = items,
+            title = getString(R.string.files_action_more),
+        )
     }
 
     private fun showOptions() {
@@ -2593,7 +2606,7 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun confirmDelete(docs: List<Entry>) {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.files_delete_title)
             .setMessage(
                 getString(R.string.files_delete_message, docs.size) + "\n" +
@@ -2615,7 +2628,9 @@ class FilesActivity : AppCompatActivity() {
                 selected.clear()
             }
             .setNegativeButton(R.string.action_cancel, null)
-            .show()
+            .create()
+        dialog.show()
+        WaveDialogs.markPositiveDanger(dialog)
     }
 
     private fun showInfo(entry: Entry) {
@@ -3518,7 +3533,7 @@ class FilesActivity : AppCompatActivity() {
                         append("\n\n파일명이 깨진 파일은 휴지통을 거치지 않고 '바로 영구 삭제'로 지울 수 있어요.")
                     }
                 }
-                MaterialAlertDialogBuilder(this@FilesActivity)
+                val dialog = MaterialAlertDialogBuilder(this@FilesActivity)
                     .setTitle("삭제하지 못했어요")
                     .setMessage(summary)
                     .setNegativeButton("닫기", null)
@@ -3529,7 +3544,9 @@ class FilesActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    .show()
+                    .create()
+                dialog.show()
+                if (failedEntries.isNotEmpty()) WaveDialogs.markPositiveDanger(dialog)
             }
             refresh()
         }
@@ -3672,7 +3689,7 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun confirmEmptyTrash() {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.files_action_empty_trash)
             .setMessage(getString(R.string.files_delete_message, trashEntries().size))
             .setPositiveButton(R.string.files_action_delete) { _, _ ->
@@ -3685,7 +3702,9 @@ class FilesActivity : AppCompatActivity() {
                 selected.clear()
             }
             .setNegativeButton(R.string.action_cancel, null)
-            .show()
+            .create()
+        dialog.show()
+        WaveDialogs.markPositiveDanger(dialog)
     }
 
     // ---- SAF helpers (call on IO dispatcher) ----

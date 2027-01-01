@@ -38,6 +38,15 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="materialButtonStyle">@style/Widget.WaveShare.Button</item>
         <item name="materialCardViewStyle">@style/Widget.WaveShare.Card</item>
+        <!-- v0.29.0: every MaterialAlertDialogBuilder dialog and any leftover popup menu gets the
+             rounded Ocean card, bold title and calm text buttons instead of the stock OS look. -->
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog</item>
+        <item name="popupMenuStyle">@style/Widget.WaveShare.PopupMenu</item>
+        <item name="android:popupMenuStyle">@style/Widget.WaveShare.PopupMenu</item>
+        <item name="listPopupWindowStyle">@style/Widget.WaveShare.PopupMenu.ListPopupWindow</item>
+        <item name="android:listPopupWindowStyle">@style/Widget.WaveShare.PopupMenu.ListPopupWindow</item>
+        <item name="actionOverflowMenuStyle">@style/Widget.WaveShare.PopupMenu.Overflow</item>
     </style>
 
     <!-- Base theme split out so values-v23 / values-night-v23 can override windowLightStatusBar. -->
@@ -51,11 +60,15 @@
         <item name="colorSurface">@android:color/black</item>
     </style>
 
-    <!-- Built-in viewer: black canvas, light chrome (image viewer first). -->
+    <!-- Built-in viewer: black canvas, light chrome (image viewer first). Its dialogs follow the
+         app's day/night colors like before (custom EditText/CheckBox views are built on the
+         activity context), with a heavier dim over the black canvas. -->
     <style name="Theme.WaveShare.Viewer" parent="Theme.WaveShare">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:statusBarColor">@android:color/black</item>
         <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog.Viewer</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog.Viewer</item>
     </style>
 
     <!-- Music player overlays (queue, speed, sleep timer, info): always-dark Material sheet
@@ -72,6 +85,116 @@
         <item name="colorOnPrimary">#FF0B0B0F</item>
         <item name="colorOutlineVariant">#FF2B2F40</item>
         <item name="android:windowBackground">@android:color/transparent</item>
+        <!-- Keep the music player's dark dialogs on the same violet-black tone (v0.29.0). -->
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog.Music</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.WaveShare.MaterialAlertDialog.Music</item>
+    </style>
+
+    <!-- ===================== v0.29.0 dialogs & popups ===================== -->
+
+    <!-- Dialog card corners: 22dp rounded like the Ocean cards (M3 dialogs default to 28dp). -->
+    <style name="ShapeAppearance.WaveShare.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">22dp</item>
+    </style>
+
+    <!-- MaterialAlertDialog surface: keeps M3's theme-aware background (WaveShare surface in the
+         app, music sheet in the player), swaps only the corner radius. -->
+    <style name="MaterialAlertDialog.WaveShare" parent="MaterialAlertDialog.Material3">
+        <item name="shapeAppearance">@style/ShapeAppearance.WaveShare.Dialog</item>
+    </style>
+
+    <style name="MaterialAlertDialog.WaveShare.Title" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="MaterialAlertDialog.WaveShare.Body" parent="MaterialAlertDialog.Material3.Body.Text">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:lineSpacingMultiplier">1.35</item>
+    </style>
+
+    <!-- Dialog text buttons: solid pill ripple, bold 14.5sp, positive ocean blue, negative grey. -->
+    <style name="Widget.WaveShare.DialogButton" parent="Widget.Material3.Button.TextButton.Dialog">
+        <item name="android:textSize">14.5sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingLeft">14dp</item>
+        <item name="android:paddingRight">14dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="cornerRadius">999dp</item>
+    </style>
+
+    <style name="Widget.WaveShare.DialogButton.Positive" parent="Widget.WaveShare.DialogButton">
+        <item name="android:textColor">?attr/colorPrimary</item>
+    </style>
+
+    <style name="Widget.WaveShare.DialogButton.Negative" parent="Widget.WaveShare.DialogButton">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="Widget.WaveShare.DialogButton.Neutral" parent="Widget.WaveShare.DialogButton">
+        <item name="android:textColor">?attr/colorPrimary</item>
+    </style>
+
+    <!-- Danger answers (permanent delete etc.) are painted ?attr/colorError by
+         WaveDialogs.markPositiveDanger() once the dialog is shown. -->
+
+    <!-- Default MaterialAlertDialog theme for the app: Ocean surfaces come from the ws_* tokens
+         of the surrounding theme (light, dark or music sheet), so only shape and type are set. -->
+    <style name="ThemeOverlay.WaveShare.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="alertDialogStyle">@style/MaterialAlertDialog.WaveShare</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.WaveShare.Title</item>
+        <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.WaveShare.Body</item>
+        <item name="buttonBarButtonStyle">@style/Widget.WaveShare.DialogButton</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.WaveShare.DialogButton.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.WaveShare.DialogButton.Negative</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.WaveShare.DialogButton.Neutral</item>
+        <item name="dialogPreferredPadding">24dp</item>
+        <item name="android:backgroundDimAmount">0.42</item>
+    </style>
+
+    <!-- Built-in viewers: same card, stronger dim over the black canvas. -->
+    <style name="ThemeOverlay.WaveShare.MaterialAlertDialog.Viewer" parent="ThemeOverlay.WaveShare.MaterialAlertDialog">
+        <item name="android:backgroundDimAmount">0.62</item>
+    </style>
+
+    <!-- Music player overlays: always-dark violet-black dialog surface, independent of day/night. -->
+    <style name="ThemeOverlay.WaveShare.MaterialAlertDialog.Music" parent="ThemeOverlay.WaveShare.MaterialAlertDialog">
+        <item name="colorSurface">@color/ws_music_sheet</item>
+        <item name="colorSurfaceContainer">@color/ws_music_sheet_high</item>
+        <item name="colorSurfaceContainerHigh">@color/ws_music_sheet_high</item>
+        <item name="colorSurfaceContainerHighest">@color/ws_music_sheet_high</item>
+        <item name="colorOnSurface">#FFF3F4F8</item>
+        <item name="colorOnSurfaceVariant">#FFA9AEC0</item>
+        <item name="colorPrimary">#FFA78BFF</item>
+        <item name="colorOnPrimary">#FF0B0B0F</item>
+        <item name="colorError">#FFFF8A8A</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+    </style>
+
+    <!-- Fallback popup menus (any framework popup): 16dp rounded card, hairline stroke, soft shadow. -->
+    <style name="Widget.WaveShare.PopupMenu" parent="Widget.Material3.PopupMenu">
+        <item name="android:popupBackground">@drawable/bg_popup_menu</item>
+        <item name="android:popupElevation">8dp</item>
+    </style>
+
+    <style name="Widget.WaveShare.PopupMenu.Overflow" parent="Widget.Material3.PopupMenu.Overflow">
+        <item name="android:popupBackground">@drawable/bg_popup_menu</item>
+        <item name="android:popupElevation">8dp</item>
+    </style>
+
+    <style name="Widget.WaveShare.PopupMenu.ListPopupWindow" parent="Widget.Material3.PopupMenu.ListPopupWindow">
+        <item name="android:popupBackground">@drawable/bg_popup_menu</item>
+        <item name="android:popupElevation">8dp</item>
+        <item name="android:listSelector">@drawable/bg_ripple_menu_row</item>
     </style>
 
     <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">

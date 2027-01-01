@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -24,7 +26,6 @@ import android.webkit.WebView
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -494,65 +495,103 @@ class TextViewerActivity : AppCompatActivity() {
     private fun showViewMenu() {
         val item = items.getOrNull(index)
         val ext = item?.let { ViewerKind.extensionOf(it.name) } ?: ""
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_font_bigger))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_font_smaller))
-        popup.menu.add(0, 3, 2, getString(if (mono) R.string.viewer_font_mono_off else R.string.viewer_font_mono))
-        popup.menu.add(0, 4, 3, getString(if (serif) R.string.viewer_font_serif_off else R.string.viewer_font_serif))
-        popup.menu.add(0, 5, 4, getString(R.string.viewer_theme_next))
-        popup.menu.add(0, 6, 5, getString(if (showLineNumbers) R.string.viewer_line_numbers_off else R.string.viewer_line_numbers))
-        popup.menu.add(0, 7, 6, getString(R.string.viewer_encoding))
-        popup.menu.add(0, 8, 7, getString(R.string.viewer_goto_page_short))
-        popup.menu.add(0, 9, 8, getString(if (speaking) R.string.viewer_tts_stop else R.string.viewer_tts_start))
-        popup.menu.add(0, 10, 9, getString(if (autoScroll) R.string.viewer_autoscroll_stop else R.string.viewer_autoscroll_start))
-        popup.menu.add(0, 11, 10, getString(R.string.viewer_bookmark_add))
-        popup.menu.add(0, 12, 11, getString(R.string.viewer_bookmarks))
-        popup.menu.add(0, 13, 12, getString(R.string.viewer_stats))
-        if (ext == "csv" || ext == "tsv") popup.menu.add(0, 14, 13, getString(R.string.viewer_csv_table))
-        if (ext == "md") popup.menu.add(0, 15, 14, getString(if (renderMarkdown) R.string.viewer_markdown_off else R.string.viewer_markdown_on))
-        if (ext == "html" || ext == "htm") popup.menu.add(0, 16, 15, getString(if (renderHtml) R.string.viewer_html_off else R.string.viewer_html_on))
-        if (ext == "json") popup.menu.add(0, 17, 16, getString(if (prettyJson) R.string.viewer_json_off else R.string.viewer_json_on))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> { fontSize = (fontSize + 2f).coerceAtMost(28f); applyTheme(); savePrefs() }
-                2 -> { fontSize = (fontSize - 2f).coerceAtLeast(10f); applyTheme(); savePrefs() }
-                3 -> { mono = !mono; serif = false; applyTheme(); savePrefs() }
-                4 -> { serif = !serif; mono = false; applyTheme(); savePrefs() }
-                5 -> { theme = (theme + 1) % 4; applyTheme(); savePrefs() }
-                6 -> { showLineNumbers = !showLineNumbers; savePrefs(); renderPage() }
-                7 -> showEncodingDialog()
-                8 -> showGotoPage()
-                9 -> toggleTts()
-                10 -> toggleAutoScroll()
-                11 -> addBookmark()
-                12 -> showBookmarks()
-                13 -> showStats()
-                14 -> showCsvTable()
-                15 -> { renderMarkdown = !renderMarkdown; renderPage() }
-                16 -> { renderHtml = !renderHtml; renderPage() }
-                17 -> { prettyJson = !prettyJson; renderPage() }
-            }
-            true
+        val items = mutableListOf(
+            ActionItem(getString(R.string.viewer_font_bigger), R.drawable.ic_format_size) {
+                fontSize = (fontSize + 2f).coerceAtMost(28f)
+                applyTheme()
+                savePrefs()
+            },
+            ActionItem(getString(R.string.viewer_font_smaller), R.drawable.ic_format_size) {
+                fontSize = (fontSize - 2f).coerceAtLeast(10f)
+                applyTheme()
+                savePrefs()
+            },
+            ActionItem(getString(if (mono) R.string.viewer_font_mono_off else R.string.viewer_font_mono), R.drawable.ic_format_size) {
+                mono = !mono
+                serif = false
+                applyTheme()
+                savePrefs()
+            },
+            ActionItem(getString(if (serif) R.string.viewer_font_serif_off else R.string.viewer_font_serif), R.drawable.ic_format_size) {
+                serif = !serif
+                mono = false
+                applyTheme()
+                savePrefs()
+            },
+            ActionItem(getString(R.string.viewer_theme_next), R.drawable.ic_theme) {
+                theme = (theme + 1) % 4
+                applyTheme()
+                savePrefs()
+            },
+            ActionItem(getString(if (showLineNumbers) R.string.viewer_line_numbers_off else R.string.viewer_line_numbers), R.drawable.ic_list) {
+                showLineNumbers = !showLineNumbers
+                savePrefs()
+                renderPage()
+            },
+            ActionItem(getString(R.string.viewer_encoding), R.drawable.ic_cat_doc) { showEncodingDialog() },
+            ActionItem(getString(R.string.viewer_goto_page_short), R.drawable.ic_chevron_right) { showGotoPage() },
+            ActionItem(
+                getString(if (speaking) R.string.viewer_tts_stop else R.string.viewer_tts_start),
+                if (speaking) R.drawable.ic_pause_filled else R.drawable.ic_play_filled,
+            ) { toggleTts() },
+            ActionItem(
+                getString(if (autoScroll) R.string.viewer_autoscroll_stop else R.string.viewer_autoscroll_start),
+                if (autoScroll) R.drawable.ic_pause_filled else R.drawable.ic_arrow_downward,
+            ) { toggleAutoScroll() },
+            ActionItem(getString(R.string.viewer_bookmark_add), R.drawable.ic_bookmark) { addBookmark() },
+            ActionItem(getString(R.string.viewer_bookmarks), R.drawable.ic_bookmark) { showBookmarks() },
+            ActionItem(getString(R.string.viewer_stats), R.drawable.ic_info_circle) { showStats() },
+        )
+        if (ext == "csv" || ext == "tsv") {
+            items += ActionItem(getString(R.string.viewer_csv_table), R.drawable.ic_grid) { showCsvTable() }
         }
-        popup.show()
+        if (ext == "md") {
+            items += ActionItem(
+                getString(if (renderMarkdown) R.string.viewer_markdown_off else R.string.viewer_markdown_on),
+                R.drawable.ic_cat_doc,
+            ) {
+                renderMarkdown = !renderMarkdown
+                renderPage()
+            }
+        }
+        if (ext == "html" || ext == "htm") {
+            items += ActionItem(
+                getString(if (renderHtml) R.string.viewer_html_off else R.string.viewer_html_on),
+                R.drawable.ic_cat_doc,
+            ) {
+                renderHtml = !renderHtml
+                renderPage()
+            }
+        }
+        if (ext == "json") {
+            items += ActionItem(
+                getString(if (prettyJson) R.string.viewer_json_off else R.string.viewer_json_on),
+                R.drawable.ic_cat_doc,
+            ) {
+                prettyJson = !prettyJson
+                renderPage()
+            }
+        }
+        WaveSheet.show(
+            activity = this,
+            items = items,
+            title = getString(R.string.viewer_view),
+            darkMode = true,
+        )
     }
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_copy_all))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_share))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_open_with))
-        popup.menu.add(0, 4, 3, getString(R.string.viewer_print))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> copyAll()
-                2 -> shareCurrent()
-                3 -> openWithCurrent()
-                4 -> printPage()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_copy_all), R.drawable.ic_copy) { copyAll() },
+                ActionItem(getString(R.string.viewer_share), R.drawable.ic_share) { shareCurrent() },
+                ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
+                ActionItem(getString(R.string.viewer_print), R.drawable.ic_print) { printPage() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun showEncodingDialog() {

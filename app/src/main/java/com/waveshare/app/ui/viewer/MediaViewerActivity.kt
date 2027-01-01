@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -22,7 +24,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
@@ -471,19 +472,16 @@ class MediaViewerActivity : AppCompatActivity() {
     }
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_media_resize))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_share))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_open_with))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> cycleResize()
-                2 -> shareCurrent()
-                3 -> openWithCurrent()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_media_resize), R.drawable.ic_grid) { cycleResize() },
+                ActionItem(getString(R.string.viewer_share), R.drawable.ic_share) { shareCurrent() },
+                ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun cycleResize() {

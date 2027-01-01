@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -13,7 +15,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -202,17 +203,15 @@ class HtmlViewerActivity : AppCompatActivity() {
     }
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_html_browser))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_html_reload))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> openWithCurrent()
-                2 -> load()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_html_browser), R.drawable.ic_open_in_new) { openWithCurrent() },
+                ActionItem(getString(R.string.viewer_html_reload), R.drawable.ic_refresh) { load() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)

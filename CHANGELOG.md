@@ -3,6 +3,21 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.29.0] - 2027-01-01
+### Changed
+- **팝업·다이얼로그 디자인 전면 통일 (`values/themes.xml`, `ui/WaveSheet`, `ui/DialogLayout`, `ui/WaveDialogs`)**: 기본 OS 팝업처럼 보이던 메뉴·확인창을 WaveShare Ocean 톤으로 한 번에 정리했습니다.
+  - **전역 Material 다이얼로그 테마**: `materialAlertDialogTheme` / `alertDialogTheme`을 새 `ThemeOverlay.WaveShare.MaterialAlertDialog`로 지정해 모든 `MaterialAlertDialogBuilder` 확인·목록·선택·입력창이 **22dp 둥근 카드**, **굵은 18sp 제목**, **14sp 본문(줄 간격 1.35)**, **필 모양 텍스트 버튼**(긍정 오션블루 · 부정 회색 · 중립 오션블루, 14.5sp 굵게, 40dp 높이, 원형 리플)으로 통일됩니다. 표면색·글자색은 주변 테마의 `ws_*` 토큰을 그대로 따라 라이트/다크가 자동 대응합니다.
+  - **음악 플레이어 시트 톤 유지**: `Theme.WaveShare.MusicSheet`에는 전용 `ThemeOverlay.WaveShare.MaterialAlertDialog.Music`(다크 `ws_music_sheet`, 바이올렛 `#FFA78BFF` 강조, 빨강 `#FFFF8A8A`)을 지정해 배속·취침 타이머·곡 정보 다이얼로그가 기존 톤 그대로 유지됩니다.
+  - **내장 뷰어 다이얼로그**: `Theme.WaveShare.Viewer`는 전용 `ThemeOverlay.WaveShare.MaterialAlertDialog.Viewer`로 같은 카드·버튼을 쓰되 검은 캔버스 위 딤을 0.42 → 0.62로 진하게 했습니다(뷰어 다이얼로그의 직접 입력창·체크박스는 액티비티 테마를 따르므로 낮/밤 대비가 깨지지 않게 표면색은 기존처럼 유지).
+  - **파괴적 확인 강조**: `WaveDialogs.markPositiveDanger()`로 영구 삭제·휴지통 비우기·전송 기록 지우기·바로 영구 삭제의 긍정 버튼을 위험 빨강(`colorError`)으로 표시합니다.
+  - **팝업 폴백 스타일**: `popupMenuStyle` · `android:popupMenuStyle` · `listPopupWindowStyle` · `actionOverflowMenuStyle`을 16dp 둥근 카드(`bg_popup_menu`) · 1dp 스트로크 · 8dp 그림자 · 둥근 리플로 다듬어 혹시 남는 시스템 팝업도 투박하지 않게 했습니다.
+- **공용 둥근 액션 메뉴 시트 `ui/WaveSheet.kt` 신규**: 하단에 떠오르는 Ocean 카드형 액션 시트로, 상단 드래그 핸들 pill · 선택적 제목/부제 · 최소 52dp 터치 행 · 둥근 리플 · 22dp 아이콘 틴트 · 선택 항목 트레일링 체크(`ic_check`) · 위험 항목 레드 강조를 지원합니다. `darkMode = false`(파일 관리자·설정)는 앱의 라이트/다크 `ws_*` 토큰을, `darkMode = true`(뷰어)는 `#1B2028` 고정 다크 크롬을 씁니다.
+  - **2단 점프 0**: 새 `DialogLayout.prepareBottomSheet()`로 폭 · 하단 정렬 · 투명 배경 · 내비게이션 바 인셋 패딩을 `show()` 전에 모두 적용합니다.
+  - **긴 메뉴 스크롤**: `WaveSheet.listHeightPx` / `maxListHeightPx`로 남은 화면 높이를 계산해 17개 항목(텍스트 뷰어 보기 메뉴)이나 13개 항목(파일 선택 더보기)은 카드 안에서 스크롤되고 화면 밖으로 밀려나지 않습니다.
+  - 신규 리소스: `bg_sheet_menu` · `bg_sheet_menu_dark` · `bg_ripple_menu_row` · `bg_ripple_menu_row_dark` · `bg_popup_menu`와 벡터 아이콘 15종(`ic_check`, `ic_open_in_new`, `ic_rotate_right`, `ic_rotate_left`, `ic_flip`, `ic_wallpaper`, `ic_compare`, `ic_print`, `ic_bookmark`, `ic_edit`, `ic_archive`, `ic_restore`, `ic_save`, `ic_visibility`, `ic_format_size`).
+- **모든 기본 OS 팝업 메뉴를 `WaveSheet`로 100% 교체 (8개 파일 12곳)**: `FilesActivity` 2곳(선택 모드 더보기 · 앱바 더보기), `TextViewerActivity` 2곳(보기 17항목 · 더보기), `ImageViewerActivity` 2곳(더보기 · 편집), `BookViewerActivity` 2곳(보기 · 더보기), `PdfViewerActivity` · `HexViewerActivity` · `HtmlViewerActivity` · `MediaViewerActivity` 각 1곳이며, 기존 조건부 항목(csv/tsv·md·html·json 보기 옵션, HEX 바이트 묶음 체크, 슬라이드쇼 상태 라벨 등)과 모든 콜백을 그대로 옮겼습니다. `FontViewerActivity`의 미사용 import도 정리해 코드에 남은 기본 팝업 메뉴가 0건입니다.
+- 단위 테스트 `WaveSheetTest` 13개 추가(전체 414개): 뷰어 다크 팔레트·위험 색 분리, 행 높이 추정(정수·소수 밀도 반올림), 목록 높이 캡·빈/음수/오버플로 방어, `maxListHeightPx` 인셋·크롬 차감과 최소 높이 보장.
+
 ## [0.28.1] - 2027-01-01
 ### Fixed
 - **EPUB 본문 이미지가 보이지 않던 문제 수정 (`viewer/EpubReader`, `ui/viewer/BookViewerActivity`)**: 텍스트만 추출하고 `<img>`·SVG `<image>`를 버리던 리더가 이제 본문 순서대로 이미지도 읽습니다. 표지·삽화 전용 챕터도 빠지지 않습니다.
