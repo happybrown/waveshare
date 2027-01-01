@@ -22,6 +22,25 @@ object ViewerSource {
 
     private const val TEMP_MAX_AGE_MS = 60_000L
 
+    /**
+     * Cache files handed to a viewer in this process. Cleanup must never evict one of
+     * these: the 15-minute touch protection alone could delete a file that is still
+     * playing or open when another extraction triggers cleanup. Bounded; the oldest
+     * registrations fall off (their touch protection may still apply).
+     */
+    private val inUse = LinkedHashSet<File>()
+
+    @Synchronized
+    private fun registerInUse(file: File): File {
+        inUse.remove(file)
+        inUse.add(file)
+        while (inUse.size > 64) inUse.remove(inUse.first())
+        return file
+    }
+
+    @Synchronized
+    private fun inUseSnapshot(): Set<File> = HashSet(inUse)
+
     fun openStream(context: Context, item: ViewerItem): InputStream? {
         item.localFile?.let { f -> return runCatching { f.inputStream() }.getOrNull() }
         if (item.isZipEntry) {
@@ -44,20 +63,29 @@ object ViewerSource {
         // so an existing file is complete even when the entry size metadata was unknown.
         if (!out.exists() || !out.isFile) return null
         touch(out)
-        return out
+        return registerInUse(out)
     }
 
     fun extractZipEntry(
         context: Context,
         item: ViewerItem,
         maxBytes: Long = MAX_ZIP_EXTRACT_BYTES
+    ): File? =
+        // One retry: SAF providers occasionally fail a first open transiently.
+        extractZipEntryOnce(context, item, maxBytes)
+            ?: extractZipEntryOnce(context, item, maxBytes)
+
+    private fun extractZipEntryOnce(
+        context: Context,
+        item: ViewerItem,
+        maxBytes: Long
     ): File? {
         val archive = item.archiveUri ?: return null
         val path = item.zipEntry ?: return null
         val out = zipCacheFile(context, item) ?: return null
         if (isReusable(out, item)) {
             touch(out)
-            return out
+            return registerInUse(out)
         }
         val dir = out.parentFile ?: return null
         dir.mkdirs()
@@ -94,6 +122,7 @@ object ViewerSource {
         }
         if (!commitTemp(tmp, out)) return null
         touch(out)
+        registerInUse(out)
         cleanupCache(context)
         return out
     }
@@ -102,13 +131,16 @@ object ViewerSource {
      * Seekable local file for viewers that need one (PdfRenderer, EPUB/Office ZipFile).
      * Content URIs are copied into the app cache (capped at 200 MB).
      */
-    fun materialize(context: Context, item: ViewerItem): File? {
+    fun materialize(context: Context, item: ViewerItem): File? =
+        materializeOnce(context, item) ?: materializeOnce(context, item)
+
+    private fun materializeOnce(context: Context, item: ViewerItem): File? {
         item.localFile?.let { return it }
         if (item.isZipEntry) return extractZipEntry(context, item)
         val out = docCacheFile(context, item) ?: return null
         if (isReusable(out, item)) {
             touch(out)
-            return out
+            return registerInUse(out)
         }
         val dir = out.parentFile ?: return null
         dir.mkdirs()
@@ -135,6 +167,7 @@ object ViewerSource {
         }
         if (!commitTemp(tmp, out)) return null
         touch(out)
+        registerInUse(out)
         cleanupCache(context)
         return out
     }
@@ -167,11 +200,12 @@ object ViewerSource {
      * (a viewer's currently open file) are left alone.
      */
     fun cleanupCache(context: Context, keep: Set<File> = emptySet()) {
+        val effectiveKeep = keep + inUseSnapshot()
         runCatching {
-            cleanupDir(File(context.cacheDir, ViewerCache.DIR_ZIP), ViewerCache.MAX_ZIP_CACHE_BYTES, keep)
+            cleanupDir(File(context.cacheDir, ViewerCache.DIR_ZIP), ViewerCache.MAX_ZIP_CACHE_BYTES, effectiveKeep)
         }
         runCatching {
-            cleanupDir(File(context.cacheDir, ViewerCache.DIR_DOC), ViewerCache.MAX_DOC_CACHE_BYTES, keep)
+            cleanupDir(File(context.cacheDir, ViewerCache.DIR_DOC), ViewerCache.MAX_DOC_CACHE_BYTES, effectiveKeep)
         }
     }
 
