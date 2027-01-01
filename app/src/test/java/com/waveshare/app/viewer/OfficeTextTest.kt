@@ -6,7 +6,6 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,10 +41,15 @@ class OfficeTextTest {
     }
 
     @Test
-    fun oversizedDocxEntryIsRejected() {
-        val xml = """<w:document><w:body><w:p><w:r><w:t>${"가".repeat(200)}</w:t></w:r></w:p></w:body></w:document>"""
+    fun oversizedDocxEntryShowsReadablePrefix() {
+        // A large legitimate document must still open: complete paragraphs before the
+        // cap are shown with a truncation notice instead of failing outright.
+        val xml = """<w:document><w:body><w:p><w:r><w:t>첫 문단</w:t></w:r></w:p><w:p><w:r><w:t>${"가".repeat(200)}</w:t></w:r></w:p></w:body></w:document>"""
         val f = writeZip(mapOf("word/document.xml" to xml))
-        assertNull(OfficeText.extract("a.docx", f, maxEntryBytes = 128))
+        val out = OfficeText.extract("a.docx", f, maxEntryBytes = 128)
+        assertNotNull(out)
+        assertTrue(out!!.contains("첫 문단"))
+        assertTrue(out.endsWith(SafeRead.TRUNCATION_NOTICE))
         assertNotNull(OfficeText.extract("a.docx", f, maxEntryBytes = 4096))
     }
 
@@ -64,7 +68,7 @@ class OfficeTextTest {
     }
 
     @Test
-    fun pptxDropsOversizedSlideAndAddsNotice() {
+    fun pptxTruncatesOversizedSlideAndAddsNotice() {
         val small = """<p:sld><a:t>표지</a:t></p:sld>"""
         val huge = "<p:sld><a:t>" + "가".repeat(500) + "</a:t></p:sld>"
         val f = writeZip(
@@ -83,7 +87,6 @@ class OfficeTextTest {
         assertNotNull(out)
         assertTrue(out!!.contains("표지"))
         assertTrue(out.endsWith(SafeRead.TRUNCATION_NOTICE))
-        assertTrue(!out.contains("가가가"))
     }
 
     @Test

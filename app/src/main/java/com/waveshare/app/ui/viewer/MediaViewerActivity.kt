@@ -88,12 +88,29 @@ class MediaViewerActivity : AppCompatActivity() {
         connect()
     }
 
+    /** True when onStop paused a playing video, so onStart can resume it. */
+    private var pausedByStop = false
+
+    override fun onStart() {
+        super.onStart()
+        if (pausedByStop) {
+            pausedByStop = false
+            runCatching { controller?.play() }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         savePosition()
-        // Background playback is intended for audio only; stop video when the viewer is closing.
-        if (isFinishing && !isAudio) {
-            runCatching { controller?.stop() }
+        // Background playback is intended for audio only. A closing viewer stops video
+        // outright; going home (not finishing) pauses it and onStart resumes.
+        if (!isAudio) {
+            if (isFinishing) {
+                runCatching { controller?.stop() }
+            } else if (controller?.isPlaying == true) {
+                pausedByStop = true
+                runCatching { controller?.pause() }
+            }
         }
     }
 

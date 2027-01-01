@@ -72,7 +72,10 @@ object ViewerCache {
         val protectedPaths = HashSet<String>(keep)
         for (f in files) {
             if (f.path in protectedPaths) continue
-            if (now - f.lastModified < protectRecentMs) protectedPaths += f.path
+            // A timestamp far in the future (clock skew) must not protect a file forever:
+            // only a small forward skew counts as "recently touched".
+            val age = now - f.lastModified
+            if (age < protectRecentMs && age > -protectRecentMs) protectedPaths += f.path
         }
         var total = 0L
         for (f in files) total += f.size.coerceAtLeast(0L)
@@ -84,7 +87,8 @@ object ViewerCache {
         val stale = HashSet<String>()
 
         for (f in candidates) {
-            if (now - f.lastModified > maxAgeMs) {
+            val age = now - f.lastModified
+            if (age > maxAgeMs || age < -protectRecentMs) {
                 deletions += f.path
                 stale += f.path
                 total -= f.size.coerceAtLeast(0L)

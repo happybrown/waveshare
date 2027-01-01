@@ -100,6 +100,14 @@ object EpubReader {
                         sb.append('\n')
                         return
                     }
+                    // Never surface script/style source as book text.
+                    if (tag == "script" || tag == "style" || tag == "noscript") return
+                    if (tag == "td" || tag == "th") {
+                        if (sb.isNotEmpty() && sb.last() != '\n' && sb.last() != '\t') sb.append('\t')
+                        for (c in node.childNodes()) walk(c)
+                        sb.append('\t')
+                        return
+                    }
                     val block = tag in BLOCK_TAGS
                     if (block && sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
                     for (c in node.childNodes()) walk(c)
@@ -140,7 +148,11 @@ object EpubReader {
                 val res = zip.getInputStream(e).use { input ->
                     SafeRead.readTextLimited(input, allowed)
                 }
-                if (res.truncated || !budget.canConsume(res.bytes.toLong())) {
+                // Keep the readable prefix of an oversized entry (jsoup tolerates the
+                // cut-off markup) so a large chapter shows what fits instead of
+                // disappearing; the book is marked truncated either way.
+                if (res.truncated) truncated = true
+                if (!budget.canConsume(res.bytes.toLong())) {
                     truncated = true
                     return null
                 }

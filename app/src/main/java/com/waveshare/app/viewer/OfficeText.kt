@@ -56,7 +56,7 @@ object OfficeText {
         val budget = SafeRead.ByteBudget(maxTotalBytes)
         val res = readLimited(zip, entry, maxEntryBytes, budget) ?: return@use null
         val text = docx(res.text).ifBlank { null } ?: return@use null
-        SafeRead.capText(text, maxTextChars)
+        finish(text, res.truncated, maxTextChars)
     }
 
     // ---- pptx ----
@@ -107,6 +107,7 @@ object OfficeText {
                     dropped = true
                     null
                 } else {
+                    if (res.truncated) dropped = true
                     e.name to res.text
                 }
             }
@@ -165,8 +166,14 @@ object OfficeText {
         val shared = if (sharedEntry == null) {
             emptyList()
         } else {
-            val res = readLimited(zip, sharedEntry, maxEntryBytes, budget) ?: return@use null
-            sharedStrings(res.text)
+            val res = readLimited(zip, sharedEntry, maxEntryBytes, budget)
+            if (res == null) {
+                dropped = true
+                emptyList()
+            } else {
+                if (res.truncated) dropped = true
+                sharedStrings(res.text)
+            }
         }
         val sheets = zip.entries().asSequence()
             .filter { SHEET_RE.matches(it.name) }
@@ -184,6 +191,7 @@ object OfficeText {
                 dropped = true
                 continue
             }
+            if (res.truncated) dropped = true
             val body = xlsxSheet(res.text, shared)
             if (body.isNotBlank()) {
                 val chunk = StringBuilder()
@@ -223,7 +231,10 @@ object OfficeText {
         val res = runCatching {
             zip.getInputStream(entry).use { SafeRead.readTextLimited(it, allowed) }
         }.getOrNull() ?: return null
-        if (res.truncated || !budget.canConsume(res.bytes.toLong())) return null
+        // A truncated entry still yields its readable prefix: the regex extractors only
+        // match complete elements, so a large legitimate document shows what fits
+        // (with a truncation notice) instead of failing to open at all.
+        if (!budget.canConsume(res.bytes.toLong())) return null
         budget.consume(res.bytes.toLong())
         return res
     }

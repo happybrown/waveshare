@@ -71,7 +71,7 @@ class EpubReaderTest {
     }
 
     @Test
-    fun overEntryLimitChapterIsRejectedAndBookIsMarkedTruncated() {
+    fun overEntryLimitChapterShowsPrefixAndBookIsMarkedTruncated() {
         val small = """<html><body><h1>작은 챕터</h1><p>들어 있어요.</p></body></html>"""
         val huge = "<html><body><p>" + "가".repeat(2000) + "</p></body></html>"
         val f = writeEpub(
@@ -87,8 +87,10 @@ class EpubReaderTest {
             maxTextChars = 100_000
         )
         assertNotNull(book)
-        assertEquals(1, book!!.sections.size)
+        // The oversized chapter contributes its readable prefix instead of vanishing.
+        assertEquals(2, book!!.sections.size)
         assertTrue(book.sections[0].text.contains("들어 있어요."))
+        assertTrue(book.sections[1].text.contains("가가가"))
         assertTrue(book.truncated)
         assertTrue(book.sections.last().text.endsWith(SafeRead.TRUNCATION_NOTICE))
     }
@@ -143,5 +145,20 @@ class EpubReaderTest {
         assertTrue(text.startsWith("나".repeat(10)))
         assertTrue(text.endsWith(SafeRead.TRUNCATION_NOTICE))
         assertTrue(text.length < 300)
+    }
+
+    @Test
+    fun extractTextSkipsScriptAndStyleAndSeparatesTableCells() {
+        val chapter = """<html><head><style>.x { color: red; }</style></head><body>
+            <script>var secret = 1;</script><p>본문</p>
+            <table><tr><td>이름</td><td>값</td></tr></table></body></html>"""
+        val f = writeEpub(chapters = listOf("OEBPS/ch1.xhtml" to chapter))
+        val book = EpubReader.parse(f)
+        assertNotNull(book)
+        val text = book!!.sections[0].text
+        assertTrue(text.contains("본문"))
+        assertTrue(!text.contains("color"))
+        assertTrue(!text.contains("secret"))
+        assertTrue(text.contains("이름\t값"))
     }
 }
