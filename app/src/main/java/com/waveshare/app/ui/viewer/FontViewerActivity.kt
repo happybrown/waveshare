@@ -1,5 +1,6 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.SystemBarInsets
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -61,7 +62,7 @@ class FontViewerActivity : AppCompatActivity() {
         index = startIndex.coerceIn(0, items.lastIndex)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
-        setContentView(buildRoot())
+        setContentView(buildRoot().also { SystemBarInsets.apply(it) })
         load()
     }
 

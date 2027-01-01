@@ -1,5 +1,6 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.SystemBarInsets
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -84,7 +85,7 @@ class PdfViewerActivity : AppCompatActivity() {
 
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
-        setContentView(buildRoot())
+        setContentView(buildRoot().also { SystemBarInsets.apply(it) })
         openDocument()
     }
 

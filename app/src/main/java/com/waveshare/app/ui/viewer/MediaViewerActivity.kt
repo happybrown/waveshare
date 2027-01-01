@@ -1,5 +1,6 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.SystemBarInsets
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
@@ -87,7 +88,7 @@ class MediaViewerActivity : AppCompatActivity() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         if (!isAudio) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContentView(buildRoot())
+        setContentView(buildRoot().also { SystemBarInsets.apply(it) })
         connect()
     }
 

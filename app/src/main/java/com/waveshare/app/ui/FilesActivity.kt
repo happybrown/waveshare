@@ -263,6 +263,7 @@ class FilesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityFilesBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        SystemBarInsets.apply(binding.root)
 
         allFilesAccess = AllFilesAccess.hasAllFilesAccess(this)
         lastResumeAccess = allFilesAccess
