@@ -46,6 +46,7 @@ class FontViewerActivity : AppCompatActivity() {
 
     private var items: List<ViewerItem> = emptyList()
     private var index = 0
+    private var loadToken = 0L
     private var typeface: Typeface? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,11 +180,14 @@ class FontViewerActivity : AppCompatActivity() {
     private fun load() {
         val item = items.getOrNull(index) ?: return
         titleView.text = if (items.size > 1) "${item.name} (${index + 1}/${items.size})" else item.name
+        val token = ++loadToken
         lifecycleScope.launch {
             val tf = withContext(Dispatchers.IO) {
                 val f = ViewerSource.materialize(this@FontViewerActivity, item) ?: return@withContext null
                 runCatching { Typeface.createFromFile(f) }.getOrNull()
             }
+            // A newer moveTo superseded this load; don't paint the stale font.
+            if (token != loadToken) return@launch
             typeface = tf
             if (tf == null) {
                 toast(getString(R.string.viewer_font_failed))

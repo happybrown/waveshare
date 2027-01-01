@@ -44,6 +44,7 @@ class HtmlViewerActivity : AppCompatActivity() {
 
     private var items: List<ViewerItem> = emptyList()
     private var index = 0
+    private var loadToken = 0L
     private var textZoom = 100
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -206,8 +207,11 @@ class HtmlViewerActivity : AppCompatActivity() {
         val item = items.getOrNull(index) ?: return
         titleView.text = if (items.size > 1) "${item.name} (${index + 1}/${items.size})" else item.name
         progress.visibility = View.VISIBLE
+        val token = ++loadToken
         lifecycleScope.launch {
             val html = withContext(Dispatchers.IO) { readText(item) }
+            // A newer moveTo superseded this load; don't paint the stale page.
+            if (token != loadToken) return@launch
             progress.visibility = View.GONE
             if (html == null) {
                 toast(getString(R.string.viewer_open_failed))

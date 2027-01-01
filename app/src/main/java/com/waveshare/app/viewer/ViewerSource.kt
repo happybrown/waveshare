@@ -21,6 +21,7 @@ object ViewerSource {
     const val MAX_ZIP_EXTRACT_BYTES = 200L * 1024 * 1024
 
     private const val TEMP_MAX_AGE_MS = 60_000L
+    private const val IN_USE_TTL_MS = 2L * 60 * 60 * 1000
 
     /**
      * Cache files handed to a viewer in this process. Cleanup must never evict one of
@@ -28,18 +29,24 @@ object ViewerSource {
      * playing or open when another extraction triggers cleanup. Bounded; the oldest
      * registrations fall off (their touch protection may still apply).
      */
-    private val inUse = LinkedHashSet<File>()
+    private val inUse = LinkedHashMap<File, Long>()
 
     @Synchronized
     private fun registerInUse(file: File): File {
         inUse.remove(file)
-        inUse.add(file)
-        while (inUse.size > 64) inUse.remove(inUse.first())
+        inUse[file] = System.currentTimeMillis()
+        while (inUse.size > 64) inUse.remove(inUse.keys.first())
         return file
     }
 
     @Synchronized
-    private fun inUseSnapshot(): Set<File> = HashSet(inUse)
+    private fun inUseSnapshot(): Set<File> {
+        // Registrations expire so a long-lived process does not pin the cache forever;
+        // anything still open after this long is protected by its touch time on reuse.
+        val cutoff = System.currentTimeMillis() - IN_USE_TTL_MS
+        inUse.entries.removeAll { it.value < cutoff }
+        return HashSet(inUse.keys)
+    }
 
     fun openStream(context: Context, item: ViewerItem): InputStream? {
         item.localFile?.let { f -> return runCatching { f.inputStream() }.getOrNull() }
@@ -136,7 +143,9 @@ object ViewerSource {
 
     private fun materializeOnce(context: Context, item: ViewerItem): File? {
         item.localFile?.let { return it }
-        if (item.isZipEntry) return extractZipEntry(context, item)
+        // Once, not the retrying wrapper: materialize's own retry already covers a
+        // transient failure, and nesting would multiply attempts on deterministic ones.
+        if (item.isZipEntry) return extractZipEntryOnce(context, item, MAX_ZIP_EXTRACT_BYTES)
         val out = docCacheFile(context, item) ?: return null
         if (isReusable(out, item)) {
             touch(out)
