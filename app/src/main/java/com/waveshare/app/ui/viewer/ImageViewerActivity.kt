@@ -32,6 +32,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import coil.load
+import coil.request.Disposable
 import coil.request.ImageRequest
 import com.caverock.androidsvg.SVG
 import com.davemorrissey.labs.subscaleview.ImageSource
@@ -267,6 +268,7 @@ class ImageViewerActivity : AppCompatActivity() {
         ) : RecyclerView.ViewHolder(root) {
             /** Bumped on every bind; async loads apply their result only if it still matches. */
             var bindToken: Long = 0L
+            var gifRequest: Disposable? = null
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -310,12 +312,17 @@ class ImageViewerActivity : AppCompatActivity() {
 
         override fun onViewRecycled(holder: Holder) {
             holder.bindToken++
+            holder.gifRequest?.dispose()
+            holder.gifRequest = null
             holder.ssiv.recycle()
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = items[position]
             val token = ++holder.bindToken
+            // Cancel any GIF load from the previous item so it cannot paint over this one.
+            holder.gifRequest?.dispose()
+            holder.gifRequest = null
             holder.ssiv.visibility = View.GONE
             holder.ssiv.recycle()
             holder.img.visibility = View.GONE
@@ -377,7 +384,7 @@ class ImageViewerActivity : AppCompatActivity() {
                         val data: Any = file ?: item.uri
                         // Enqueue on the viewer's own loader (GIF decoder, low-RAM budgets)
                         // explicitly instead of relying on the Coil singleton.
-                        ViewerCoil.get(this@ImageViewerActivity).enqueue(
+                        holder.gifRequest = ViewerCoil.get(this@ImageViewerActivity).enqueue(
                             ImageRequest.Builder(this@ImageViewerActivity)
                                 .data(data)
                                 .target(holder.img)
@@ -673,9 +680,16 @@ class ImageViewerActivity : AppCompatActivity() {
             } else {
                 transformed
             }
+            // JPEG has no alpha: composite transparency onto white instead of the
+            // black background a raw flatten would produce.
+            val finalOut = if (forceJpeg && out.hasAlpha()) {
+                withContext(Dispatchers.IO) { flattenOnWhite(out) }
+            } else {
+                out
+            }
             // A previous edit that never got saved must not leak its bitmap.
             pendingBitmap?.recycle()
-            pendingBitmap = out
+            pendingBitmap = finalOut
             pendingQuality = quality
             val ext = ViewerKind.extensionOf(item.name)
             val keepPng = !forceJpeg && (ext == "png" || ext == "webp")
@@ -691,14 +705,24 @@ class ImageViewerActivity : AppCompatActivity() {
             runCatching {
                 if (keepPng) savePngLauncher.launch(fileName) else saveJpegLauncher.launch(fileName)
             }.onFailure {
-                if (pendingBitmap === out) pendingBitmap = null
-                out.recycle()
+                if (pendingBitmap === finalOut) pendingBitmap = null
+                finalOut.recycle()
                 toast(getString(R.string.viewer_edit_failed))
             }
         }
     }
 
     /** Scales [src] so its longest side is exactly [maxDim] (never upscales). */
+    /** Composites [src] onto a white background, recycling [src]. */
+    private fun flattenOnWhite(src: Bitmap): Bitmap {
+        val flat = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(flat)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawBitmap(src, 0f, 0f, null)
+        src.recycle()
+        return flat
+    }
+
     private fun scaleExact(src: Bitmap, maxDim: Int): Bitmap {
         val (w, h) = ImageSampling.scaledSize(src.width, src.height, maxDim)
         if (w == src.width && h == src.height) return src
