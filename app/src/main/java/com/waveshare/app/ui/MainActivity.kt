@@ -12,8 +12,6 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,7 +28,6 @@ import android.text.style.ForegroundColorSpan
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.util.Log
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -43,9 +40,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -955,24 +949,9 @@ class MainActivity : AppCompatActivity() {
         sheet.btnCloseSheet.setOnClickListener { dialog.dismiss() }
         dialog.setOnDismissListener { if (myQrDialog === dialog) myQrDialog = null }
         dialog.setContentView(sheet.root)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialog.window?.setGravity(Gravity.CENTER)
-        val baseBottomPadding = sheet.root.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(sheet.root) { view, insets ->
-            val barsBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
-            view.updatePadding(bottom = baseBottomPadding + barsBottom)
-            insets
-        }
-        dialog.setOnShowListener {
-            val lp = dialog.window?.attributes
-            if (lp != null) {
-                val maxWidth = (420f * density).toInt()
-                lp.width = minOf(resources.displayMetrics.widthPixels - (32f * density).toInt(), maxWidth)
-                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                dialog.window?.attributes = lp
-            }
-            sheet.root.requestApplyInsets()
-        }
+        // Width, centering and the navigation-bar bottom padding are set before show(), so the
+        // first frame is already final and the modal does not jump to size after appearing.
+        DialogLayout.prepareCenteredSheet(dialog, this, sheet.root, MY_QR_MAX_WIDTH_DP)
         dialog.show()
     }
 
@@ -1543,6 +1522,9 @@ class MainActivity : AppCompatActivity() {
 
         /** How many recent transfers the home card lists (was 8). */
         private const val HISTORY_ROWS = 20
+
+        /** Widest the 내 QR 보기 modal grows; narrower screens keep the 16dp side margins. */
+        private const val MY_QR_MAX_WIDTH_DP = 420
 
         /** Sender SAS confirm wait; the receiver allows the same window for PAIR_REQ. */
         private const val SEND_SAS_CONFIRM_TIMEOUT_MS = 60_000L
