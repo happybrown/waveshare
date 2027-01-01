@@ -120,6 +120,16 @@
             android:name=".update.UpdateInstallReceiver"
             android:exported="false" />
 
+        <!-- Update complete notice: the system sends ACTION_MY_PACKAGE_REPLACED to this package
+             right after the in-app update replaces it (system broadcast only → unexported). -->
+        <receiver
+            android:name=".update.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Shares raw filesystem entries (Download/Documents scanned with all-files access)
              as content:// URIs so API 24+ never throws FileUriExposedException. -->
         <provider
