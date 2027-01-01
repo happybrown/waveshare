@@ -614,6 +614,12 @@ class FilesActivity : AppCompatActivity() {
             }
             return
         }
+        // A tap opens the built-in viewer first; unsupported types fall back to an
+        // external app (or, inside a ZIP, to the action menu with extract/open-with).
+        if (ViewerLauncher.fromEntries(this, entries, entry, zipSource?.uri, zipSource?.name)) {
+            recordRecent(entry)
+            return
+        }
         if (mode == Mode.ZIP) showActions(listOf(entry)) else openFile(entry)
     }
 
@@ -1369,7 +1375,8 @@ class FilesActivity : AppCompatActivity() {
             labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
         } else if (mode == Mode.ZIP) {
             if (single != null && !single.isDirectory) {
-                labels += R.string.files_action_open to { openArchiveEntry(single) }
+                labels += R.string.files_action_open to { preview(single) }
+                labels += R.string.files_action_open_with to { openArchiveEntry(single) }
             }
             labels += R.string.files_action_extract to { promptExtractSelected(docs) }
             if (single != null) {
@@ -2018,7 +2025,8 @@ class FilesActivity : AppCompatActivity() {
             labels += R.string.files_action_empty_trash to { confirmEmptyTrash() }
         } else if (mode == Mode.ZIP) {
             if (single != null && !single.isDirectory) {
-                labels += R.string.files_action_open to { openArchiveEntry(single) }
+                labels += R.string.files_action_open to { preview(single) }
+                labels += R.string.files_action_open_with to { openArchiveEntry(single) }
             }
             labels += R.string.files_action_extract to { promptExtractSelected(docs) }
             if (single != null) {
@@ -2073,6 +2081,8 @@ class FilesActivity : AppCompatActivity() {
 
     private fun openFile(entry: Entry) {
         recordRecent(entry)
+        // "열기" prefers the built-in viewer; "다른 앱으로 열기" (openWith) stays external.
+        if (ViewerLauncher.fromEntries(this, entries, entry, zipSource?.uri, zipSource?.name)) return
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(shareUri(entry), mimeOf(entry))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

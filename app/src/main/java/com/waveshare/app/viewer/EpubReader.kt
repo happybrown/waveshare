@@ -103,9 +103,9 @@ object EpubReader {
                     // Never surface script/style source as book text.
                     if (tag == "script" || tag == "style" || tag == "noscript") return
                     if (tag == "td" || tag == "th") {
+                        // Separator before each cell (not after) so rows have no trailing tab.
                         if (sb.isNotEmpty() && sb.last() != '\n' && sb.last() != '\t') sb.append('\t')
                         for (c in node.childNodes()) walk(c)
-                        sb.append('\t')
                         return
                     }
                     val block = tag in BLOCK_TAGS

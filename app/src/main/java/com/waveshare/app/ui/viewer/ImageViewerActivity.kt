@@ -375,10 +375,12 @@ class ImageViewerActivity : AppCompatActivity() {
                     ext == "gif" -> {
                         holder.img.visibility = View.VISIBLE
                         val data: Any = file ?: item.uri
-                        ViewerCoil.get(this@ImageViewerActivity)
-                        holder.img.load(
+                        // Enqueue on the viewer's own loader (GIF decoder, low-RAM budgets)
+                        // explicitly instead of relying on the Coil singleton.
+                        ViewerCoil.get(this@ImageViewerActivity).enqueue(
                             ImageRequest.Builder(this@ImageViewerActivity)
                                 .data(data)
+                                .target(holder.img)
                                 .listener(
                                     onSuccess = { _, _ ->
                                         if (holder.bindToken == token) {
@@ -622,7 +624,9 @@ class ImageViewerActivity : AppCompatActivity() {
                 4 -> applyEdit { flip(it, 1f, -1f) }
                 5 -> applyEdit(resizeTo = 2048) { it }
                 6 -> applyEdit(resizeTo = 1080) { it }
-                7 -> applyEdit(quality = 80) { it }
+                // "용량 줄이기" must actually shrink the file, so it always saves JPEG
+                // (a PNG copy would ignore the quality and stay large).
+                7 -> applyEdit(quality = 80, forceJpeg = true) { it }
             }
             true
         }
@@ -639,6 +643,7 @@ class ImageViewerActivity : AppCompatActivity() {
     private fun applyEdit(
         resizeTo: Int? = null,
         quality: Int = 90,
+        forceJpeg: Boolean = false,
         transform: (Bitmap) -> Bitmap
     ) {
         val item = items.getOrNull(index) ?: return
@@ -656,14 +661,24 @@ class ImageViewerActivity : AppCompatActivity() {
                 return@launch
             }
             val out = if (resizeTo != null) {
-                withContext(Dispatchers.IO) { scaleExact(transformed, resizeTo) }
+                val scaled = withContext(Dispatchers.IO) {
+                    runCatching { scaleExact(transformed, resizeTo) }.getOrNull()
+                }
+                if (scaled == null) {
+                    transformed.recycle()
+                    toast(getString(R.string.viewer_edit_failed))
+                    return@launch
+                }
+                scaled
             } else {
                 transformed
             }
+            // A previous edit that never got saved must not leak its bitmap.
+            pendingBitmap?.recycle()
             pendingBitmap = out
             pendingQuality = quality
             val ext = ViewerKind.extensionOf(item.name)
-            val keepPng = ext == "png" || ext == "webp"
+            val keepPng = !forceJpeg && (ext == "png" || ext == "webp")
             pendingFormat = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
             val base = item.name.substringBeforeLast('.', item.name)
             val suffix = when {
@@ -675,7 +690,11 @@ class ImageViewerActivity : AppCompatActivity() {
             val fileName = "$base$suffix." + if (keepPng) "png" else "jpg"
             runCatching {
                 if (keepPng) savePngLauncher.launch(fileName) else saveJpegLauncher.launch(fileName)
-            }.onFailure { toast(getString(R.string.viewer_edit_failed)) }
+            }.onFailure {
+                if (pendingBitmap === out) pendingBitmap = null
+                out.recycle()
+                toast(getString(R.string.viewer_edit_failed))
+            }
         }
     }
 
