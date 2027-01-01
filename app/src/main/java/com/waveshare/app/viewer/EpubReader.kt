@@ -50,6 +50,12 @@ object EpubReader {
     /** Per-image cap when reading an image entry out of an EPUB (8 MB). */
     const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
+    /** Total cap for a batch image read, so many entries cannot pile up in memory (32 MB). */
+    const val MAX_TOTAL_IMAGE_BYTES = 32 * 1024 * 1024
+
+    /** Most image blocks kept per chapter; extras are dropped instead of exploding views. */
+    const val MAX_IMAGE_BLOCKS = 64
+
     private val BLOCK_TAGS = setOf(
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre",
         "tr", "section", "article", "header", "footer", "figcaption", "dt", "dd"
@@ -104,10 +110,17 @@ object EpubReader {
                 val chapterDir = path.substringBeforeLast('/', "")
                 // Keep only images that really exist in the archive (canonical entry name),
                 // dropping external/data URIs, traversal attempts and missing files.
+                var imageCount = 0
                 val blocks = extractBlocks(body, chapterDir).mapNotNull { b ->
                     when (b) {
                         is Block.Text -> b
-                        is Block.Image -> entries.canonical(b.entryPath)?.let { Block.Image(it, b.alt) }
+                        is Block.Image -> entries.canonical(b.entryPath)?.let {
+                            if (imageCount >= MAX_IMAGE_BLOCKS) null
+                            else {
+                                imageCount++
+                                Block.Image(it, b.alt)
+                            }
+                        }
                     }
                 }
                 // Image-only chapters (cover, full-page illustrations) must survive.
@@ -247,13 +260,20 @@ object EpubReader {
     fun readImages(
         file: File,
         entryPaths: List<String>,
-        maxBytes: Int = MAX_IMAGE_BYTES
+        maxBytes: Int = MAX_IMAGE_BYTES,
+        maxTotalBytes: Int = MAX_TOTAL_IMAGE_BYTES
     ): Map<String, ByteArray> = runCatching {
         val out = LinkedHashMap<String, ByteArray>()
+        var total = 0
         ZipFile(file).use { zip ->
             for (p in entryPaths) {
                 if (p in out) continue
-                readImageEntry(zip, p, maxBytes)?.let { out[p] = it }
+                if (total >= maxTotalBytes) break
+                val room = minOf(maxBytes, maxTotalBytes - total)
+                readImageEntry(zip, p, room)?.let {
+                    out[p] = it
+                    total += it.size
+                }
             }
         }
         out
@@ -322,9 +342,13 @@ object EpubReader {
         val out = ArrayList<Block>()
         var used = 0
         var textBlocks = 0
+        var imageBlocks = 0
         for (b in blocks) {
             when (b) {
-                is Block.Image -> out += b
+                is Block.Image -> if (imageBlocks < MAX_IMAGE_BLOCKS) {
+                    out += b
+                    imageBlocks++
+                }
                 is Block.Text -> {
                     // Joined text puts one newline between consecutive text blocks.
                     val sep = if (textBlocks > 0) 1 else 0

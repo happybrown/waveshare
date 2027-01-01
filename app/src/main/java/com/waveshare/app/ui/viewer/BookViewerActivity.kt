@@ -370,11 +370,14 @@ class BookViewerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val decoded = withContext(Dispatchers.IO) {
                 val result = HashMap<String, Bitmap>()
-                val entries = EpubReader.readImages(file, paths, EpubReader.MAX_IMAGE_BYTES)
                 var remaining = chapterBudget
+                // One image at a time: bytes are released after each decode instead of
+                // holding every entry of the chapter in memory at once.
                 for (p in paths) {
-                    val bytes = entries[p] ?: continue
-                    val budget = remaining.coerceIn(MIN_IMAGE_BUDGET, MAX_IMAGE_BUDGET)
+                    if (remaining < MIN_IMAGE_BUDGET) break
+                    val bytes = EpubReader.readImageBytes(file, p, EpubReader.MAX_IMAGE_BYTES)
+                        ?: continue
+                    val budget = remaining.coerceAtMost(MAX_IMAGE_BUDGET)
                     val bmp = decodeImage(bytes, maxDim, budget) ?: continue
                     result[p] = bmp
                     remaining -= bmp.byteCount.toLong()
