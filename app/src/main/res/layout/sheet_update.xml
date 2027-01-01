@@ -145,7 +145,10 @@
             android:textAppearance="@style/TextAppearance.WaveShare.Caption"
             android:visibility="gone" />
 
-        <!-- Progress: shown while downloading / verifying / failed -->
+        <!-- Progress: shown while downloading / verifying / installing / failed.
+             The bar and its % sit together on one row right above the status line (like BusEta's
+             update dialog). progressRow is hidden whenever there is nothing in flight (ready,
+             permission, failed) so only the status line remains. -->
         <LinearLayout
             android:id="@+id/progressBox"
             android:layout_width="match_parent"
@@ -157,40 +160,47 @@
             android:visibility="gone">
 
             <LinearLayout
+                android:id="@+id/progressRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/status"
+                <com.google.android.material.progressindicator.LinearProgressIndicator
+                    android:id="@+id/progress"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:accessibilityLiveRegion="polite"
-                    android:textColor="@color/ws_text_secondary"
-                    android:textSize="13sp" />
+                    android:max="100"
+                    app:indicatorColor="@color/ws_accent"
+                    app:trackColor="@color/ws_stroke"
+                    app:trackCornerRadius="5dp"
+                    app:trackThickness="10dp" />
 
+                <!-- Fixed minimum width + tabular digits: "7%" and "100%" do not shift the bar -->
                 <TextView
                     android:id="@+id/txtPercent"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="12dp"
                     android:fontFamily="sans-serif-medium"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="end"
+                    android:maxLines="1"
+                    android:minWidth="44dp"
                     android:textColor="@color/ws_accent"
                     android:textSize="13sp" />
             </LinearLayout>
 
-            <com.google.android.material.progressindicator.LinearProgressIndicator
-                android:id="@+id/progress"
+            <TextView
+                android:id="@+id/status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:max="100"
-                app:indicatorColor="@color/ws_accent"
-                app:trackColor="@color/ws_subtle"
-                app:trackCornerRadius="4dp"
-                app:trackThickness="8dp" />
+                android:accessibilityLiveRegion="polite"
+                android:lineSpacingMultiplier="1.15"
+                android:textColor="@color/ws_text_secondary"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- What Android asks next (unknown-apps permission, or the installer was opened) -->
