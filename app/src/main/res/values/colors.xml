@@ -72,6 +72,13 @@
     <color name="ws_music_sheet">#151822</color>
     <color name="ws_music_sheet_high">#1D2130</color>
 
+    <!-- Built-in viewer popups (WaveSheet darkMode): always dark chrome on the black viewer
+         canvas, independent of the app's day/night setting (same values in values-night).
+         The row ink/accent/danger values live in WaveSheet.viewerDarkPalette(). -->
+    <color name="ws_viewer_sheet">#1B2028</color>
+    <color name="ws_viewer_stroke">#2E3948</color>
+    <color name="ws_viewer_ripple">#33FFFFFF</color>
+
     <!-- Adaptive launcher icon backdrop: blends with the frost-light wave folder art edges -->
     <color name="ic_launcher_background">#EEF5FB</color>
 </resources>

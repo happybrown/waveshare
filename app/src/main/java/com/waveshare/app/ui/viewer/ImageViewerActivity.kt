@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -21,7 +23,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -564,49 +565,54 @@ class ImageViewerActivity : AppCompatActivity() {
     // ---- menus ----
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(if (slideshow) R.string.viewer_slideshow_stop else R.string.viewer_slideshow_start))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_exif))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_compare))
-        popup.menu.add(0, 4, 3, getString(R.string.viewer_wallpaper))
-        popup.menu.add(0, 5, 4, getString(R.string.viewer_open_with))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> toggleSlideshow()
-                2 -> showExif()
-                3 -> showCompare()
-                4 -> setWallpaper()
-                5 -> openWithCurrent()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(
+                    getString(if (slideshow) R.string.viewer_slideshow_stop else R.string.viewer_slideshow_start),
+                    if (slideshow) R.drawable.ic_pause_filled else R.drawable.ic_play_filled,
+                ) { toggleSlideshow() },
+                ActionItem(getString(R.string.viewer_exif), R.drawable.ic_info_circle) { showExif() },
+                ActionItem(getString(R.string.viewer_compare), R.drawable.ic_compare) { showCompare() },
+                ActionItem(getString(R.string.viewer_wallpaper), R.drawable.ic_wallpaper) { setWallpaper() },
+                ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun showEditMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_edit_rotate_right))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_edit_rotate_left))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_edit_flip_h))
-        popup.menu.add(0, 4, 3, getString(R.string.viewer_edit_flip_v))
-        popup.menu.add(0, 5, 4, getString(R.string.viewer_edit_resize_2048))
-        popup.menu.add(0, 6, 5, getString(R.string.viewer_edit_resize_1080))
-        popup.menu.add(0, 7, 6, getString(R.string.viewer_edit_compress))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> applyEdit { rotate(it, 90f) }
-                2 -> applyEdit { rotate(it, -90f) }
-                3 -> applyEdit { flip(it, -1f, 1f) }
-                4 -> applyEdit { flip(it, 1f, -1f) }
-                5 -> applyEdit(resizeTo = 2048) { it }
-                6 -> applyEdit(resizeTo = 1080) { it }
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_edit_rotate_right), R.drawable.ic_rotate_right) {
+                    applyEdit { rotate(it, 90f) }
+                },
+                ActionItem(getString(R.string.viewer_edit_rotate_left), R.drawable.ic_rotate_left) {
+                    applyEdit { rotate(it, -90f) }
+                },
+                ActionItem(getString(R.string.viewer_edit_flip_h), R.drawable.ic_flip) {
+                    applyEdit { flip(it, -1f, 1f) }
+                },
+                ActionItem(getString(R.string.viewer_edit_flip_v), R.drawable.ic_flip) {
+                    applyEdit { flip(it, 1f, -1f) }
+                },
+                ActionItem(getString(R.string.viewer_edit_resize_2048), R.drawable.ic_cat_image) {
+                    applyEdit(resizeTo = 2048) { it }
+                },
+                ActionItem(getString(R.string.viewer_edit_resize_1080), R.drawable.ic_cat_image) {
+                    applyEdit(resizeTo = 1080) { it }
+                },
                 // "용량 줄이기" must actually shrink the file, so it always saves JPEG
                 // (a PNG copy would ignore the quality and stay large).
-                7 -> applyEdit(quality = 80, forceJpeg = true) { it }
-            }
-            true
-        }
-        popup.show()
+                ActionItem(getString(R.string.viewer_edit_compress), R.drawable.ic_save) {
+                    applyEdit(quality = 80, forceJpeg = true) { it }
+                },
+            ),
+            title = getString(R.string.viewer_edit),
+            darkMode = true,
+        )
     }
 
     // ---- edits ----

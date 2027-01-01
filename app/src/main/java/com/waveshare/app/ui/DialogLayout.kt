@@ -25,6 +25,9 @@ object DialogLayout {
     /** Space kept free around a centered sheet: 16dp on each side. */
     const val SIDE_MARGIN_DP = 16
 
+    /** Space kept free under a bottom sheet above the navigation bar / screen edge: 12dp. */
+    const val BOTTOM_MARGIN_DP = 12
+
     /**
      * Width in px of a centered sheet on a screen [screenWidthPx] px wide: the screen minus the
      * side margins, capped at [maxWidthDp]. Never less than 1px, because a window width of 0
@@ -62,6 +65,31 @@ object DialogLayout {
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.CENTER)
+            setLayout(sheetWidthPx(metrics.widthPixels, metrics.density, maxWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        val baseBottomPadding = root.paddingBottom
+        val initialInset = activity.window?.decorView?.let { decor ->
+            ViewCompat.getRootWindowInsets(decor)?.getInsets(WindowInsetsCompat.Type.systemBars())?.bottom
+        } ?: 0
+        applyBottomInsetPadding(root, baseBottomPadding, initialInset)
+    }
+
+    /**
+     * Prepares [dialog] as a bottom-anchored sheet of at most [maxWidthDp] around [root], shown
+     * from [activity] (the action sheet [WaveSheet] uses). Width, bottom-centering gravity,
+     * transparent window and the navigation-bar bottom padding are all applied before
+     * `show()`, so the first frame is already the final layout — no two-step jump.
+     *
+     * Like [prepareCenteredSheet], the starting navigation-bar inset is read from the
+     * activity's decor view because the dialog window has no insets of its own before it is
+     * shown; the listener then follows later changes (rotation, 3-button <-> gesture bars).
+     */
+    fun prepareBottomSheet(dialog: Dialog, activity: Activity, root: View, maxWidthDp: Int) {
+        val metrics = root.resources.displayMetrics
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             setLayout(sheetWidthPx(metrics.widthPixels, metrics.density, maxWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 

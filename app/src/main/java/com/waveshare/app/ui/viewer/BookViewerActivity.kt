@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -14,7 +16,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -489,33 +490,37 @@ class BookViewerActivity : AppCompatActivity() {
     }
 
     private fun showViewMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_font_bigger))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_font_smaller))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_theme_next))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> { fontSize = (fontSize + 2f).coerceAtMost(28f); applyTheme() }
-                2 -> { fontSize = (fontSize - 2f).coerceAtLeast(10f); applyTheme() }
-                3 -> { theme = (theme + 1) % 4; applyTheme() }
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_font_bigger), R.drawable.ic_format_size) {
+                    fontSize = (fontSize + 2f).coerceAtMost(28f)
+                    applyTheme()
+                },
+                ActionItem(getString(R.string.viewer_font_smaller), R.drawable.ic_format_size) {
+                    fontSize = (fontSize - 2f).coerceAtLeast(10f)
+                    applyTheme()
+                },
+                ActionItem(getString(R.string.viewer_theme_next), R.drawable.ic_theme) {
+                    theme = (theme + 1) % 4
+                    applyTheme()
+                },
+            ),
+            title = getString(R.string.viewer_view),
+            darkMode = true,
+        )
     }
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_share))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_open_with))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> shareCurrent()
-                2 -> openWithCurrent()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_share), R.drawable.ic_share) { shareCurrent() },
+                ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)

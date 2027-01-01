@@ -507,7 +507,7 @@ class SettingsActivity : AppCompatActivity() {
     // ---- 전송 기록 지우기 ----
 
     private fun confirmClearHistory() {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.settings_history_confirm_title)
             .setMessage(R.string.settings_history_confirm_message)
             .setNegativeButton(R.string.action_cancel, null)
@@ -515,6 +515,8 @@ class SettingsActivity : AppCompatActivity() {
                 historyStore.clear()
                 Toast.makeText(this, R.string.settings_history_cleared, Toast.LENGTH_SHORT).show()
             }
-            .show()
+            .create()
+        dialog.show()
+        WaveDialogs.markPositiveDanger(dialog)
     }
 }

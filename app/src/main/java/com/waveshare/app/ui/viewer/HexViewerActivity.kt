@@ -1,6 +1,8 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
+import com.waveshare.app.ui.WaveSheet
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -14,7 +16,6 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -268,25 +269,31 @@ class HexViewerActivity : AppCompatActivity() {
     }
 
     private fun showMoreMenu() {
-        val popup = PopupMenu(this, bottomBar)
-        popup.menu.add(0, 1, 0, getString(R.string.viewer_hex_group_1))
-        popup.menu.add(0, 2, 1, getString(R.string.viewer_hex_group_2))
-        popup.menu.add(0, 3, 2, getString(R.string.viewer_hex_group_4))
-        popup.menu.add(0, 4, 3, getString(R.string.viewer_hex_group_8))
-        popup.menu.add(0, 5, 4, getString(R.string.viewer_share))
-        popup.menu.add(0, 6, 5, getString(R.string.viewer_open_with))
-        popup.setOnMenuItemClickListener { mi ->
-            when (mi.itemId) {
-                1 -> { group = 1; renderPage() }
-                2 -> { group = 2; renderPage() }
-                3 -> { group = 4; renderPage() }
-                4 -> { group = 8; renderPage() }
-                5 -> shareCurrent()
-                6 -> openWithCurrent()
-            }
-            true
-        }
-        popup.show()
+        WaveSheet.show(
+            activity = this,
+            items = listOf(
+                ActionItem(getString(R.string.viewer_hex_group_1), R.drawable.ic_grid, checked = group == 1) {
+                    group = 1
+                    renderPage()
+                },
+                ActionItem(getString(R.string.viewer_hex_group_2), R.drawable.ic_grid, checked = group == 2) {
+                    group = 2
+                    renderPage()
+                },
+                ActionItem(getString(R.string.viewer_hex_group_4), R.drawable.ic_grid, checked = group == 4) {
+                    group = 4
+                    renderPage()
+                },
+                ActionItem(getString(R.string.viewer_hex_group_8), R.drawable.ic_grid, checked = group == 8) {
+                    group = 8
+                    renderPage()
+                },
+                ActionItem(getString(R.string.viewer_share), R.drawable.ic_share) { shareCurrent() },
+                ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
+            ),
+            title = getString(R.string.viewer_more),
+            darkMode = true,
+        )
     }
 
     private fun shareUriFor(item: ViewerItem): Uri? = ViewerSource.shareUri(this, item)
