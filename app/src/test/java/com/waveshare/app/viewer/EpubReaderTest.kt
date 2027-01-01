@@ -393,4 +393,40 @@ class EpubReaderTest {
         val textBlocks = section.blocks.filterIsInstance<EpubReader.Block.Text>()
         assertTrue(textBlocks.joinToString("\n") { it.value } == section.text)
     }
+
+    @Test
+    fun readImagesEnforcesTotalCap() {
+        val a = ByteArray(10) { 1 }
+        val b = ByteArray(10) { 2 }
+        val f = singleChapterEpub(
+            "OEBPS/text/ch1.xhtml",
+            "<html><body><p>본문</p></body></html>",
+            listOf("OEBPS/images/a.jpg" to a, "OEBPS/images/b.jpg" to b)
+        )
+        val batch = EpubReader.readImages(
+            f,
+            listOf("OEBPS/images/a.jpg", "OEBPS/images/b.jpg"),
+            maxBytes = 16,
+            maxTotalBytes = 15
+        )
+        assertEquals(listOf("OEBPS/images/a.jpg"), batch.keys.toList())
+        assertTrue(batch.values.sumOf { it.size } <= 15)
+    }
+
+    @Test
+    fun imageBlocksAreCappedPerChapter() {
+        val imgs = (1..EpubReader.MAX_IMAGE_BLOCKS + 10)
+            .joinToString("") { "<img src=\"../images/pic$it.jpg\"/>" }
+        val f = singleChapterEpub(
+            "OEBPS/text/ch1.xhtml",
+            "<html><body><p>본문</p>$imgs</body></html>",
+            (1..EpubReader.MAX_IMAGE_BLOCKS + 10)
+                .map { "OEBPS/images/pic$it.jpg" to byteArrayOf(1) }
+        )
+        val book = EpubReader.parse(f)
+        assertNotNull(book)
+        val images = book!!.sections.single().blocks
+            .filterIsInstance<EpubReader.Block.Image>()
+        assertEquals(EpubReader.MAX_IMAGE_BLOCKS, images.size)
+    }
 }
