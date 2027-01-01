@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.20.3] - 2027-01-01
+### Fixed
+- **업데이트 시트 프로그레스바 표시 (`res/layout/sheet_update.xml`, `update/UpdateSheet`, `update/UpdateProgress`)**: 인앱 업데이트 중 진행률이 BusEta 수준으로 분명하게 보이지 않던 문제를 고쳤다.
+  - 진행바와 `%` 숫자를 **한 줄에 나란히(바 왼쪽 · `%` 오른쪽)** 상태 줄 바로 위에 배치했다. 오션 블루(`ws_accent`) 바 · `ws_stroke` 트랙(10dp, 라운드 5dp), `%`는 `tabular-nums` + 최소폭 44dp 고정이라 숫자가 바뀌어도 바 길이가 흔들리지 않는다.
+  - 다운로드 시작·전체 크기 미상·다운로드 후 설치 세션 준비(검증·설치 준비) 중에는 **인디터미네이트(회전) 바**를 계속 보여 준다. 기존에는 설치 준비 단계에서 바를 숨겨, 2.7MB APK가 순식간에 받아지는 동안만 잠깐 보이고 정작 기다리는 구간에는 아무 표시가 없었다.
+  - 크기를 알 때는 `0..100%` 채움 + `42%` 숫자, `READY`·권한 안내·실패 상태에서는 바를 숨기고(상태 줄만) 높이가 흔들리지 않게 정리했다.
+  - 순수 계산 `UpdateProgress.percentOf(read, total)`(0%·경계·100%·`read > total` 클램프·`total <= 0` → null(인디터미네이트)·Long 오버플로 방지)와 `UpdateProgressTest` 12개 추가.
+
 ## [0.20.2] - 2027-01-01
 ### Fixed
 - **커스텀 팝업 2단 점프 수정 (`ui/DialogLayout`, `update/UpdateSheet`, `showMyQrSheet`)**: 업데이트 시트와 **내 QR 보기** 창이 `show()` 뒤(`setOnShowListener`)에 창 폭을 `화면폭 − 32dp`로 바꾸고 `requestApplyInsets()`를 호출해, 좁은 기본 폭으로 먼저 그려진 뒤 넓어지며 위로 툭 밀리는 2단 점프가 있었다.

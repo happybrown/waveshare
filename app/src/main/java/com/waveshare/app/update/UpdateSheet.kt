@@ -125,10 +125,40 @@ object UpdateSheet {
         var closed = false
         var file: File? = null
 
+        // ── Progress bar (progressRow: bar + % on one row, right above the status line) ──
+
+        /** Nothing in flight (ready, permission, failed): drop the bar so only the status stays. */
+        fun hideProgressBar() {
+            v.progressRow.isVisible = false
+            if (v.progress.isIndeterminate) v.progress.isIndeterminate = false
+            v.progress.setProgressCompat(0, false)
+            v.txtPercent.text = ""
+        }
+
+        /**
+         * A spinning bar with no number: the download is starting, the whole size is not known
+         * yet, or the checked APK is being streamed into the installer session.
+         */
+        fun showIndeterminateProgress() {
+            v.progressRow.isVisible = true
+            if (!v.progress.isIndeterminate) v.progress.isIndeterminate = true
+            // The next determinate run starts from 0, not from where an earlier one stopped.
+            v.progress.setProgressCompat(0, false)
+            v.txtPercent.text = ""
+        }
+
+        /** A bar filled to [percent] with the number beside it ("42%"). */
+        fun showDeterminateProgress(percent: Int) {
+            v.progressRow.isVisible = true
+            if (v.progress.isIndeterminate) v.progress.isIndeterminate = false
+            v.progress.setProgressCompat(percent, true)
+            v.txtPercent.text = activity.getString(R.string.update_percent, percent)
+        }
+
         fun resetToReady() {
             step = Step.READY
             v.progressBox.isVisible = false
-            v.progress.isVisible = true
+            hideProgressBar()
             v.installHint.isVisible = false
             v.btnSkip.isVisible = true
             v.btnLater.isVisible = true
@@ -148,8 +178,7 @@ object UpdateSheet {
                 else -> R.string.update_failed_download
             }
             v.progressBox.isVisible = true
-            v.progress.isVisible = false
-            v.txtPercent.text = ""
+            hideProgressBar()
             v.status.text = activity.getString(message)
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_danger))
             v.installHint.isVisible = false
@@ -162,16 +191,20 @@ object UpdateSheet {
         }
 
         fun updateProgress(read: Long, total: Long) {
-            val percent = if (total > 0) ((read * 100) / total).toInt().coerceIn(0, 100) else 0
+            // null = the whole size is not known: spin the bar instead of claiming 0 %.
+            val percent = UpdateProgress.percentOf(read, total)
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
-            v.status.text = activity.getString(
-                R.string.update_downloading,
-                Formatter.formatShortFileSize(activity, read),
-                Formatter.formatShortFileSize(activity, total),
-            )
-            v.txtPercent.text = activity.getString(R.string.update_percent, percent)
-            v.progress.isIndeterminate = false
-            v.progress.setProgressCompat(percent, true)
+            if (percent == null) {
+                showIndeterminateProgress()
+                v.status.text = activity.getString(R.string.update_downloading_indeterminate)
+            } else {
+                showDeterminateProgress(percent)
+                v.status.text = activity.getString(
+                    R.string.update_downloading,
+                    Formatter.formatShortFileSize(activity, read),
+                    Formatter.formatShortFileSize(activity, total),
+                )
+            }
         }
 
         fun openUnknownSourcesSettings() {
@@ -190,8 +223,9 @@ object UpdateSheet {
             if (installJob?.isActive == true) return
             step = Step.INSTALL_READY
             v.progressBox.isVisible = true
-            v.progress.isVisible = false
-            v.txtPercent.text = ""
+            // The bytes are in and checked; from here until Android's installer answers, the
+            // bar spins so the hand-off after the download never looks stalled (BusEta style).
+            showIndeterminateProgress()
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
             v.status.text = activity.getString(R.string.update_ready_install, release.version)
             v.installHint.isVisible = true
@@ -217,6 +251,9 @@ object UpdateSheet {
                 }
                 installJob = null
                 if (closed || step != Step.INSTALL_READY) return@launch
+                // The installer has answered (its confirmation is Android's screen now), so
+                // the in-flight bar has nothing left to say: hide it, the hint below carries it.
+                hideProgressBar()
                 // Committed: keep the button disabled so a second tap cannot start another
                 // session while the installer is answering. Only a failure may retry.
                 v.btnPrimary.isEnabled = result is UpdateInstaller.Result.Failed
@@ -236,8 +273,7 @@ object UpdateSheet {
             } else {
                 step = Step.PERMISSION
                 v.progressBox.isVisible = true
-                v.progress.isVisible = false
-                v.txtPercent.text = ""
+                hideProgressBar()
                 v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
                 v.status.text = activity.getString(R.string.update_ready_install, release.version)
                 v.installHint.isVisible = true
@@ -265,12 +301,10 @@ object UpdateSheet {
             v.btnPrimary.isVisible = false
             v.installHint.isVisible = false
             v.progressBox.isVisible = true
-            v.progress.isVisible = true
-            v.progress.isIndeterminate = true
-            v.txtPercent.text = ""
+            // Starts spinning at once; the first byte report turns it into a filling bar with %.
+            showIndeterminateProgress()
             v.status.setTextColor(ContextCompat.getColor(activity, R.color.ws_text_secondary))
             v.status.text = activity.getString(R.string.update_downloading_indeterminate)
-            v.progress.setProgressCompat(0, false)
         }
 
         fun startDownload() {
@@ -339,6 +373,7 @@ object UpdateSheet {
                         openInstaller()
                     } else {
                         step = Step.PERMISSION
+                        hideProgressBar()
                         openUnknownSourcesSettings()
                     }
                 }
