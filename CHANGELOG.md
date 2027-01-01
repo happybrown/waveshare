@@ -3,6 +3,10 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.26.0] - 2027-01-01
+### Added
+- **이전 변경 내역 보기**: 설정 → 앱 정보 및 업데이트에서 "이전 변경 내역" 버튼으로 지난 버전들의 변경 내용을 볼 수 있다. `CHANGELOG.md`를 빌드 시 앱에 포함해 오프라인에서도 읽을 수 있다 (`ChangelogText`, `SettingsActivity.showChangelog`).
+
 ## [0.25.2] - 2027-01-01
 ### Fixed
 - **인앱 업데이트 검증 실패 수정 (`update/UpdateDownload`)**: 정상 릴리스 APK인데도 "서명이 달라 설치할 수 없어요"로 실패하던 문제를 고쳤다. Android 13에서 `getPackageArchiveInfo()`에 `GET_SIGNING_CERTIFICATES`만 넘기면 `signingInfo`가 null로 돌아오는 알려진 버그(issuetracker 243324820) 때문에 서명 집합이 비어 항상 검증에 실패했다. 이제 `GET_SIGNATURES`를 함께 넘기고, 현재 서명자·회전 이력·레거시 서명 배열을 합쳐 비교한다.

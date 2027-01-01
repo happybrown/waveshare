@@ -26,10 +26,14 @@ import com.waveshare.app.databinding.ActivitySettingsBinding
 import com.waveshare.app.service.TransferForegroundService
 import com.waveshare.app.storage.StorageAdapter
 import com.waveshare.app.storage.TransferHistoryStore
+import com.waveshare.app.update.ChangelogText
 import com.waveshare.app.update.UpdateCheck
 import com.waveshare.app.update.UpdateSheet
 import com.waveshare.app.util.AllFilesAccess
 import com.waveshare.app.util.AppPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,6 +111,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnCheckUpdate.setOnClickListener { checkForUpdate() }
+        binding.btnChangelog.setOnClickListener { showChangelog() }
         binding.rowHelp.setOnClickListener { HelpDialog.show(this, firstRun = false) }
         binding.rowClearHistory.setOnClickListener { confirmClearHistory() }
 
@@ -461,6 +466,32 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
     }
+
+    /** Past changes from the bundled CHANGELOG.md, newest first, readable offline. */
+    private fun showChangelog() {
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
+                }.getOrNull()?.let { ChangelogText.format(it) }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val body = TextView(this@SettingsActivity).apply {
+                setText(text?.ifBlank { null } ?: getString(R.string.settings_changelog_empty))
+                textSize = 14f
+                setPadding(dp(20), dp(8), dp(20), dp(8))
+                setTextIsSelectable(true)
+            }
+            val scroll = android.widget.ScrollView(this@SettingsActivity).apply { addView(body) }
+            MaterialAlertDialogBuilder(this@SettingsActivity)
+                .setTitle(R.string.settings_changelog_title)
+                .setView(scroll)
+                .setPositiveButton(R.string.help_close, null)
+                .show()
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun formatCheckTime(millis: Long): String =
         SimpleDateFormat("M월 d일 HH:mm", Locale.getDefault()).format(Date(millis))

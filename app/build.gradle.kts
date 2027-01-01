@@ -9,6 +9,12 @@ val appVersionCode = appVersion.substringBefore('-').split('.').map { it.toIntOr
     it.getOrElse(0) { 0 } * 10000 + it.getOrElse(1) { 0 } * 100 + it.getOrElse(2) { 0 }
 }.coerceAtLeast(1)
 
+// Bundle the repo CHANGELOG.md as an asset so Settings can show past changes offline.
+val copyChangelog by tasks.registering(Copy::class) {
+    from(rootProject.file("CHANGELOG.md"))
+    into(layout.buildDirectory.dir("generated/changelogAssets"))
+}
+
 android {
     namespace = "com.waveshare.app"
     compileSdk = 35
@@ -82,6 +88,12 @@ android {
 
     buildFeatures {
         viewBinding = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(copyChangelog)
+        }
     }
 
     compileOptions {
