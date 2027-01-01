@@ -7,9 +7,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
-import android.text.TextUtils
 import android.text.TextWatcher
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -72,23 +70,11 @@ class FontViewerActivity : AppCompatActivity() {
             setBackgroundColor(0xFFF7F8FA.toInt())
         }
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
+        val top = ViewerChrome.topBar(this, "") { finish() }
+        topBar = top.view
+        titleView = top.title
         if (items.size > 1) {
-            topBar.addView(barButton("‹", 22f) { moveTo(index - 1) })
-            topBar.addView(barButton("›", 22f) { moveTo(index + 1) })
+            top.addNav({ moveTo(index - 1) }, { moveTo(index + 1) })
         }
         root.addView(topBar)
 
@@ -125,14 +111,11 @@ class FontViewerActivity : AppCompatActivity() {
         scroll.addView(content)
         root.addView(scroll)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-        }
-        bottomBar.addView(barButton(getString(R.string.viewer_share)) { shareCurrent() })
-        bottomBar.addView(barButton(getString(R.string.viewer_open_with)) { openWithCurrent() })
-        bottomBar.addView(barButton(getString(R.string.viewer_font_reset)) { sampleInput.setText(DEFAULT_SAMPLE) })
+        val bottom = ViewerChrome.bottomBar(this)
+        bottomBar = bottom.view
+        bottom.text(getString(R.string.viewer_share)) { shareCurrent() }
+        bottom.text(getString(R.string.viewer_open_with)) { openWithCurrent() }
+        bottom.text(getString(R.string.viewer_font_reset)) { sampleInput.setText(DEFAULT_SAMPLE) }
         root.addView(bottomBar)
 
         return root
@@ -143,16 +126,6 @@ class FontViewerActivity : AppCompatActivity() {
         setTextColor(0xFF0F172A.toInt())
         setPadding(0, dp(12), 0, dp(4))
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 

@@ -476,32 +476,27 @@ class SettingsActivity : AppCompatActivity() {
         if (changelogShowing) return
         changelogShowing = true
         lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) {
+            val entries = withContext(Dispatchers.IO) {
                 runCatching {
                     assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
-                }.getOrNull()?.let { ChangelogText.format(it) }
+                }.getOrNull()?.let { ChangelogText.parse(it) }.orEmpty()
             }
             if (isFinishing || isDestroyed) {
                 changelogShowing = false
                 return@launch
             }
-            val body = TextView(this@SettingsActivity).apply {
-                setText(text?.ifBlank { null } ?: getString(R.string.settings_changelog_empty))
-                textSize = 14f
-                setPadding(dp(20), dp(8), dp(20), dp(8))
-                setTextIsSelectable(true)
+            if (entries.isEmpty()) {
+                changelogShowing = false
+                MaterialAlertDialogBuilder(this@SettingsActivity)
+                    .setTitle(R.string.settings_changelog_title)
+                    .setMessage(R.string.settings_changelog_empty)
+                    .setPositiveButton(R.string.help_close, null)
+                    .show()
+                return@launch
             }
-            val scroll = android.widget.ScrollView(this@SettingsActivity).apply { addView(body) }
-            MaterialAlertDialogBuilder(this@SettingsActivity)
-                .setTitle(R.string.settings_changelog_title)
-                .setView(scroll)
-                .setPositiveButton(R.string.help_close, null)
-                .setOnDismissListener { changelogShowing = false }
-                .show()
+            ChangelogDialog.show(this@SettingsActivity, entries) { changelogShowing = false }
         }
     }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun formatCheckTime(millis: Long): String =
         SimpleDateFormat("M월 d일 HH:mm", Locale.getDefault()).format(Date(millis))

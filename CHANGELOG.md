@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.27.0] - 2027-01-01
+### Fixed
+- **변경 내역이 앱에 포함되지 않던 문제 수정 (`app/build.gradle.kts`)**: v0.26.0에서 `assets/CHANGELOG.md`가 APK에 빠져 "이전 변경 내역"이 항상 비어 있었습니다. Copy 태스크를 `assets.srcDir(...)`에 넘기는 방식은 AGP 8의 자산 병합에 반영되지 않아, `@OutputDirectory`를 가진 `copyChangelog` 태스크를 variant API(`variant.sources.assets.addGeneratedSourceDirectory`)로 연결했습니다. `assembleDebug` APK 안에 `assets/CHANGELOG.md`(28,167 bytes)가 실제로 포함됨을 확인했습니다.
+### Changed
+- **변경 내역 화면 상용 수준 개편 (`update/ChangelogText`, `ui/ChangelogDialog`, `ui/SettingsActivity`)**: `CHANGELOG.md`를 버전별 구조(`VersionEntry`·`Section`·`Line`, `Category`)로 파싱해 전용 시트로 보여 줍니다. 최신 버전은 **최신** 배지와 오션 블루 테두리로 펼쳐 두고, 이전 버전은 카드를 눌러 접기/펼치기; 섹션은 한국어 색상 칩(추가·수정·변경·보안·제거·지원 중단)과 하위 항목 들여쓰기, 날짜는 `2027년 1월 1일` 형식, 라이트/다크 테마 색상(`ws_*`)을 따르며 `DialogLayout.prepareCenteredSheet`로 첫 프레임부터 최종 폭·위치로 뜹니다. 기존 `ChangelogText.format()`은 호환 유지합니다.
+- **내장 뷰어 공통 상단·하단 바 정리 (`ui/viewer/ViewerChrome`)**: 사진·미디어·PDF·텍스트·전자책·HTML·HEX·폰트·APK 뷰어의 툴바를 56dp 높이, 48dp 터치 영역의 뒤로가기 아이콘, 굵은 제목(16sp)과 tnum 숫자 알약(`1 / 12`)으로 통일했습니다. 전체 화면 뷰어(사진·미디어·PDF)는 `#99000000` 막대 대신 위/아래 투명 그라데이션 스크림을 쓰고, 문서형 뷰어는 어두운 단색 바(`#14181D`)를 씁니다. 하단 바 버튼은 최소 48dp 높이·리플·단일 줄 말줄임이며, 이전/다음은 ‹ › 문자 대신 셰브론/스킵 아이콘으로 바꾸고 첫·끝 항목에서는 흐리게 비활성화합니다. 페이지가 바뀌면 알약 숫자와 화살표 상태가 함께 갱신됩니다.
+### Added
+- 단위 테스트 `ChangelogTextTest`에 구조화 파싱 테스트 6개를 추가했습니다(버전·날짜 순서, 한국어 배지 매핑, 중첩 항목, 항목 수, 이어지는 줄, `v` 접두 버전).
+
 ## [0.26.0] - 2027-01-01
 ### Added
 - **이전 변경 내역 보기**: 설정 → 앱 정보 및 업데이트에서 "이전 변경 내역" 버튼으로 지난 버전들의 변경 내용을 볼 수 있다. `CHANGELOG.md`를 빌드 시 앱에 포함해 오프라인에서도 읽을 수 있다 (`ChangelogText`, `SettingsActivity.showChangelog`).

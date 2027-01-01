@@ -268,6 +268,15 @@
 
     <!-- Built-in viewers -->
     <string name="viewer_title_image">사진 보기</string>
+    <string name="viewer_back">뒤로</string>
+    <string name="viewer_prev_page">이전 쪽</string>
+    <string name="viewer_next_page">다음 쪽</string>
+    <string name="viewer_prev_section">이전 부분</string>
+    <string name="viewer_next_section">다음 부분</string>
+    <string name="viewer_prev_item">이전 파일</string>
+    <string name="viewer_next_item">다음 파일</string>
+    <string name="viewer_prev_media">이전 미디어</string>
+    <string name="viewer_next_media">다음 미디어</string>
     <string name="viewer_share">공유</string>
     <string name="viewer_edit">편집</string>
     <string name="viewer_info">정보</string>

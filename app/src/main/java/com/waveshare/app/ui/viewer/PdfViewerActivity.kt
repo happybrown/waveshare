@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.text.InputType
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -62,6 +61,7 @@ class PdfViewerActivity : AppCompatActivity() {
     private var pfd: ParcelFileDescriptor? = null
     private var pageCount = 0
     private var page = 0
+    private var pageNav: ViewerChrome.NavButtons? = null
     private var errorText: String? = null
 
     /** Serializes PdfRenderer use (render / close) across the UI and IO threads. */
@@ -114,53 +114,27 @@ class PdfViewerActivity : AppCompatActivity() {
         }
         root.addView(progress)
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
-        pageView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
-            textSize = 12f
-        }
-        topBar.addView(pageView)
+        val top = ViewerChrome.topBar(this, "", scrim = true) { finish() }
+        topBar = top.view
+        topBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
+        titleView = top.title
+        pageView = top.addPill()
         root.addView(topBar)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
-        }
-        bottomBar.addView(barButton("◀") { goTo(page - 1) })
-        bottomBar.addView(barButton("▶") { goTo(page + 1) })
-        bottomBar.addView(barButton(getString(R.string.viewer_pdf_goto)) { showGoto() })
-        bottomBar.addView(barButton(getString(R.string.viewer_find)) { showSearch() })
-        bottomBar.addView(barButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this, scrim = true)
+        bottomBar = bottom.view
+        bottomBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
+        val prev = bottom.icon(R.drawable.ic_chevron_left, getString(R.string.viewer_prev_page)) { goTo(page - 1) }
+        val next = bottom.icon(R.drawable.ic_chevron_right, getString(R.string.viewer_next_page)) { goTo(page + 1) }
+        pageNav = ViewerChrome.NavButtons(prev, next)
+        pageNav?.update(false, false)
+        bottom.text(getString(R.string.viewer_pdf_goto)) { showGoto() }
+        bottom.text(getString(R.string.viewer_find)) { showSearch() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
 
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -202,9 +176,11 @@ class PdfViewerActivity : AppCompatActivity() {
                         override fun onPageSelected(position: Int) {
                             page = position
                             pageView.text = "${position + 1} / $pageCount"
+                            pageNav?.update(position > 0, position < pageCount - 1)
                         }
                     })
                     pageView.text = "1 / $pageCount"
+                    pageNav?.update(false, pageCount > 1)
                 }
                 is PdfResult.Error -> showError(opened.message)
                 PdfResult.Password -> showError(getString(R.string.viewer_pdf_password))

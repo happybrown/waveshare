@@ -9,8 +9,6 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.TextUtils
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -63,21 +61,9 @@ class ApkInfoActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFFF7F8FA.toInt())
         }
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
-        root.addView(topBar)
+        val top = ViewerChrome.topBar(this, "") { finish() }
+        titleView = top.title
+        root.addView(top.view)
 
         val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f) }
         content = LinearLayout(this).apply {
@@ -87,25 +73,12 @@ class ApkInfoActivity : AppCompatActivity() {
         scroll.addView(content)
         root.addView(scroll)
 
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(0xFF1A1A1A.toInt())
-        }
-        bottom.addView(barButton(getString(R.string.viewer_share)) { shareCurrent() })
-        bottom.addView(barButton(getString(R.string.viewer_open_with)) { openWithCurrent() })
-        root.addView(bottom)
+        val bottom = ViewerChrome.bottomBar(this)
+        bottom.text(getString(R.string.viewer_share)) { shareCurrent() }
+        bottom.text(getString(R.string.viewer_open_with)) { openWithCurrent() }
+        root.addView(bottom.view)
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 

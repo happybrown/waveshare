@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -58,6 +57,7 @@ class MediaViewerActivity : AppCompatActivity() {
     private var items: List<ViewerItem> = emptyList()
     private var index = 0
     private var isAudio = false
+    private var mediaNav: ViewerChrome.NavButtons? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -139,54 +139,27 @@ class MediaViewerActivity : AppCompatActivity() {
         }
         root.addView(playerView)
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            setPadding(dp(4), dp(4), dp(8), dp(4))
-            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
-        }
-        topBar.addView(barButton("←", 22f) { finish() })
-        titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }
-        topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
-        counterView = TextView(this).apply {
-            setTextColor(0xFFB0B0B0.toInt())
-            textSize = 12f
-        }
-        topBar.addView(counterView)
+        val top = ViewerChrome.topBar(this, "", scrim = true) { finish() }
+        topBar = top.view
+        topBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.TOP }
+        titleView = top.title
+        counterView = top.addPill()
         root.addView(topBar)
 
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
-        }
-        bottomBar.addView(barButton("◀") { skip(-1) })
-        bottomBar.addView(barButton("▶") { skip(1) })
-        bottomBar.addView(barButton(getString(R.string.viewer_media_speed)) { showSpeedMenu() })
-        bottomBar.addView(barButton(getString(R.string.viewer_media_subtitle)) { showSubtitleMenu() })
-        bottomBar.addView(barButton(getString(R.string.viewer_more)) { showMoreMenu() })
+        val bottom = ViewerChrome.bottomBar(this, scrim = true)
+        bottomBar = bottom.view
+        bottomBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
+        val prev = bottom.icon(R.drawable.ic_skip_previous, getString(R.string.viewer_prev_media)) { skip(-1) }
+        val next = bottom.icon(R.drawable.ic_skip_next, getString(R.string.viewer_next_media)) { skip(1) }
+        mediaNav = ViewerChrome.NavButtons(prev, next)
+        bottom.text(getString(R.string.viewer_media_speed)) { showSpeedMenu() }
+        bottom.text(getString(R.string.viewer_media_subtitle)) { showSubtitleMenu() }
+        bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
 
         updateTitle()
         return root
     }
-
-    private fun barButton(label: String, size: Float = 14f, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            textSize = size
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -210,6 +183,7 @@ class MediaViewerActivity : AppCompatActivity() {
         val item = items.getOrNull(index) ?: return
         titleView.text = item.name
         counterView.text = "${index + 1} / ${items.size}"
+        mediaNav?.update(index > 0, index < items.lastIndex)
     }
 
     private fun connect() {
