@@ -321,6 +321,8 @@
     <string name="viewer_edit_resize_1080">1080px로 줄여 저장</string>
     <string name="viewer_edit_compress">압축 저장 (품질 80)</string>
     <string name="viewer_image_error">이 이미지를 표시할 수 없어요. 다른 앱으로 열어 보세요</string>
+    <string name="viewer_epub_image_unavailable">이 이미지를 표시할 수 없어요</string>
+    <string name="viewer_epub_image_zoom">이미지 크게 보기</string>
 
     <string name="viewer_title_text">텍스트 보기</string>
     <string name="viewer_title_hex">HEX 보기</string>

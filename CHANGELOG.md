@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.28.1] - 2027-01-01
+### Fixed
+- **EPUB 본문 이미지가 보이지 않던 문제 수정 (`viewer/EpubReader`, `ui/viewer/BookViewerActivity`)**: 텍스트만 추출하고 `<img>`·SVG `<image>`를 버리던 리더가 이제 본문 순서대로 이미지도 읽습니다. 표지·삽화 전용 챕터도 빠지지 않습니다.
+  - `EpubReader.Section`에 순서 있는 `blocks`(`Block.Text` / `Block.Image`)를 추가하고 기존 `text` 필드는 그대로 유지했습니다. `extractBlocks`가 `<img src>`와 SVG `<image href / xlink:href>`를 파싱합니다.
+  - 상대 경로는 `%20` 등 URL 디코딩과 `..` 정규화를 거쳐 ZIP 엔트리와 대소문자까지 맞춥니다. 아카이브 루트를 벗어나는 `..` 경로(인코딩 우회 포함)는 차단하고, `http(s)://`·`data:` 등 외부 URI는 무시해 네트워크 요청이 0회입니다.
+  - 이미지 바이트는 `SafeRead.readBytesLimited`로 엔트리당 8MB 상한을 적용해 ZIP 폭탄을 막습니다(`readImageBytes` / `readImages`).
+  - `BookViewerActivity`는 이미지가 있는 챕터만 텍스트와 이미지를 한 스크롤 컬럼에 순서대로 배치합니다(텍스트 전용 챕터·오피스 문서는 기존 단일 TextView 유지). 이미지는 화면 폭에 맞춰 파워오브2 샘플링(`ImageSampling.chooseSample`)과 챕터별 메모리 예산(일반 24MB / 저사양 8MB)으로 안전하게 디코딩하고, `alt`는 작은 캡션으로 표시하며, 탭하면 핀치 줌 다이얼로그로 더 크게 볼 수 있습니다. 테마·글자 크기는 본문·캡션에 일관 적용되고, 챕터 이동·종료 시 비트맵을 해제하며 `loadToken`으로 늦은 결과의 덮어쓰기를 막습니다.
+- 단위 테스트 `EpubReaderTest`에 10개를 추가했습니다(인라인 `<img>` 순서, SVG `<image>`의 `xlink:href`·`href`, 표지 전용 챕터 유지, 상대 경로·URL 디코딩, path traversal 차단, 외부·`data:` URI 무시, 없는 엔트리 무시, 이미지 바이트 상한·대소문자 폴백, 이미지 챕터 절단 안내 유지).
+
 ## [0.28.0] - 2027-01-01
 ### Added
 - **턴테이블 음악 플레이어 UI (`ui/viewer/MusicPlayerUi`, `TurntableView`, `WaveformSeekView`, `SpeedSliderView`, `AudioMetadataReader`, `MediaViewerActivity`)**: 오디오(음악) 파일을 열면 영상용 `PlayerView` 대신 전용 음악 플레이어 화면으로 열립니다. 영상 재생 UI·기존 `PlaybackService`·`ViewerSource`/캐시·ZIP 재생목록·이어보기·보안 원칙은 그대로입니다.

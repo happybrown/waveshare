@@ -53,6 +53,28 @@ object SafeRead {
         return TextResult(String(out.toByteArray(), charset), total, truncated)
     }
 
+    /**
+     * Reads at most [maxBytes] raw bytes from [input]. Returns null when the stream holds
+     * more than [maxBytes] (an oversized entry is rejected outright instead of returning a
+     * truncated, unusable fragment).
+     */
+    fun readBytesLimited(input: InputStream, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return null
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (total < maxBytes) {
+            val allowed = minOf(buf.size, maxBytes - total)
+            val n = input.read(buf, 0, allowed)
+            if (n < 0) break
+            if (n == 0) continue
+            out.write(buf, 0, n)
+            total += n
+        }
+        if (total >= maxBytes && input.read() >= 0) return null
+        return out.toByteArray()
+    }
+
     /** Running byte budget shared across the entries of one archive. */
     class ByteBudget(private val maxBytes: Long) {
         var used: Long = 0L
