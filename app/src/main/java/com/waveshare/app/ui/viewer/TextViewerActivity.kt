@@ -1,5 +1,6 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.SystemBarInsets
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -111,7 +112,7 @@ class TextViewerActivity : AppCompatActivity() {
 
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
-        setContentView(buildRoot())
+        setContentView(buildRoot().also { SystemBarInsets.apply(it) })
         applyTheme()
 
         tts = TextToSpeech(this) { status ->

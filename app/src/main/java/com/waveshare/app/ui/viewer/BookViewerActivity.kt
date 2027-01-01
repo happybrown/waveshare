@@ -1,5 +1,6 @@
 package com.waveshare.app.ui.viewer
 
+import com.waveshare.app.ui.SystemBarInsets
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -74,7 +75,7 @@ class BookViewerActivity : AppCompatActivity() {
 
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
-        setContentView(buildRoot())
+        setContentView(buildRoot().also { SystemBarInsets.apply(it) })
         applyTheme()
         load()
     }

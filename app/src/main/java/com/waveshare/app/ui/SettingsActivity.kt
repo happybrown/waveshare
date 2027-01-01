@@ -79,6 +79,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        SystemBarInsets.apply(binding.root)
 
         storage = StorageAdapter(this)
         historyStore = TransferHistoryStore(this)
