@@ -26,7 +26,7 @@
     <string name="progress_cd">전송 진행률</string>
     <string name="help">도움말</string>
     <string name="help_title">WaveShare 사용법</string>
-    <string name="help_body">1. 기본 화면은 내 파일 관리자예요. 사진·동영상·문서를 바로 찾아볼 수 있어요.\n\n2. 파일을 주고받으려면 \'주변 공유\'를 켜세요. 두 기기를 같은 와이파이에 연결하고, 상대 기기에서도 주변 공유를 켜면 목록에 나타나요.\n\n3. 보낼 기기를 누르고 파일을 고르면 양쪽 화면에 확인 숫자가 나와요. 숫자가 같으면 받는 쪽에서 수락을 누르세요. 목록에 없을 때는 \'주소로 연결\'을 눌러 상대 화면의 내 주소를 입력하세요.</string>
+    <string name="help_body">1. 기본 화면은 내 파일 관리자예요. 사진·동영상·문서를 바로 찾아볼 수 있어요.\n\n2. 파일을 주고받으려면 \'주변 공유\'를 켜세요. 두 기기를 같은 와이파이에 연결하고, 상대 기기에서도 주변 공유를 켜면 목록에 나타나요.\n\n3. 보낼 기기를 누르고 파일을 고르면 양쪽 화면에 확인 숫자가 나와요. 숫자가 같으면 받는 쪽에서 수락을 누르세요. 목록에 없을 때는 \'내 QR 보기\'로 상대 화면의 QR 코드를 찍거나 \'주소로 연결\'을 눌러 상대 화면의 내 주소를 입력하세요.</string>
     <string name="help_dont_show_again">다시 보지 않기</string>
     <string name="help_start">시작하기</string>
     <string name="help_close">닫기</string>
@@ -229,4 +229,40 @@
     <string name="main_recent_files_title">최근 파일</string>
     <string name="main_recent_files_all">전체 보기 ›</string>
     <string name="main_recent_files_empty">최근에 추가된 파일이 여기에 모여요</string>
+
+    <!-- QR pairing -->
+    <string name="qr_show_my_code">내 QR 보기</string>
+    <string name="qr_scan_connect">QR 스캔 연결</string>
+    <string name="qr_sheet_title">내 QR 코드</string>
+    <string name="qr_sheet_sub">상대 기기의 \'QR 스캔 연결\'로 이 코드를 찍으면 바로 연결돼요.</string>
+    <string name="qr_image_cd">내 기기의 페어링 QR 코드</string>
+    <string name="qr_sheet_address_format">%1$s:%2$d</string>
+    <string name="qr_copy_address">주소 복사</string>
+    <string name="qr_close">닫기</string>
+    <string name="qr_address_copied">주소를 복사했어요: %1$s</string>
+    <string name="qr_share_off_hint">주변 공유를 켜면 내 QR 코드를 만들 수 있어요</string>
+    <string name="qr_no_wifi_hint">와이파이에 연결되면 내 QR 코드를 만들 수 있어요</string>
+    <string name="qr_generate_failed">QR 코드를 만들지 못했어요. 주소로 연결을 이용해 주세요</string>
+    <string name="qr_camera_permission_title">카메라 권한이 필요해요</string>
+    <string name="qr_camera_permission_message">QR 코드를 찍으려면 카메라 권한을 허용해 주세요.\n권한 없이도 \'주소로 직접 연결\'로 주소를 직접 입력할 수 있어요.</string>
+    <string name="qr_manual_connect">주소로 직접 연결</string>
+    <string name="qr_open_app_settings">앱 설정</string>
+    <string name="qr_scanner_unavailable">QR 스캔 화면을 열 수 없어요. 주소로 직접 연결해 주세요</string>
+    <string name="qr_connect_status">QR 연결 · %1$s (%2$s) · 보낼 파일을 선택하세요</string>
+    <string name="qr_error_version">이 버전에서는 읽을 수 없는 QR 코드예요. 앱을 최신 버전으로 업데이트해 주세요</string>
+    <string name="qr_error_port">QR 코드의 포트 번호가 올바르지 않아요</string>
+    <string name="qr_error_host">QR 코드의 주소가 올바르지 않아요</string>
+    <string name="qr_error_not_pair">WaveShare 페어링 QR 코드가 아니에요</string>
+    <string name="qr_error_too_long">QR 코드 내용이 너무 길어요. WaveShare 페어링 QR 코드인지 확인해 주세요</string>
+    <string name="qr_error_generic">QR 코드를 읽을 수 없어요</string>
+    <!-- QR scanner -->
+    <string name="qr_scanner_title">QR 코드 스캔</string>
+    <string name="qr_scanner_hint">상대 기기의 \'내 QR 보기\'에 있는 코드를 네모 안에 맞춰 주세요</string>
+    <string name="qr_scanner_hint_direct">코드가 없으면 \'주소로 연결\'에서 주소를 직접 입력할 수 있어요</string>
+    <string name="qr_scanner_close">닫기</string>
+    <string name="qr_scanner_flash_on">플래시 켜기</string>
+    <string name="qr_scanner_flash_off">플래시 끄기</string>
+    <string name="qr_scanner_flash_failed">플래시를 바꿀 수 없어요</string>
+    <string name="qr_scanner_permission_needed">카메라 권한이 필요해요</string>
+    <string name="qr_scanner_camera_error">카메라를 열 수 없어요. 주소로 직접 연결해 주세요</string>
 </resources>

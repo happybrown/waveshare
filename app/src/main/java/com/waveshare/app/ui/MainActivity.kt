@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,12 +23,14 @@ import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -39,6 +43,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -47,8 +54,15 @@ import com.waveshare.app.R
 import com.waveshare.app.databinding.ActivityMainBinding
 import com.waveshare.app.databinding.ItemPeerBinding
 import com.waveshare.app.databinding.ItemRecentFileBinding
+import com.waveshare.app.databinding.SheetMyQrBinding
 import com.waveshare.app.discovery.PeerDevice
 import com.waveshare.app.discovery.UdpDiscoveryEngine
+import com.waveshare.app.pairing.PairingTarget
+import com.waveshare.app.pairing.QrCodeBitmap
+import com.waveshare.app.pairing.QrMessages
+import com.waveshare.app.pairing.QrPairResult
+import com.waveshare.app.pairing.QrPairingUri
+import com.waveshare.app.pairing.QrScannerActivity
 import com.waveshare.app.service.PendingPairPrompt
 import com.waveshare.app.service.TransferForegroundService
 import com.waveshare.app.storage.StorageAdapter
@@ -112,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var shownPromptId: Long = -1L
     private var pairDialog: Dialog? = null
     private var sendConfirmDialog: Dialog? = null
+    /** The "내 QR 보기" modal; kept so it is dismissed when the activity leaves the screen. */
+    private var myQrDialog: Dialog? = null
     private var myIpAddress: String? = null
     private var dotAnimator: ObjectAnimator? = null
     private var lastPeerSignature: List<String> = emptyList()
@@ -126,6 +142,22 @@ class MainActivity : AppCompatActivity() {
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* optional */ }
+
+    /** CAMERA is requested only when "QR 스캔 연결" is tapped; a "no" falls back to address entry. */
+    private val cameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) launchQrScanner() else showQrCameraDeniedDialog()
+    }
+
+    private val qrScannerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val raw = result.data?.getStringExtra(QrScannerActivity.EXTRA_RESULT)
+        if (result.resultCode == RESULT_OK && raw != null) {
+            handleQrScanResult(raw)
+        }
+    }
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -194,6 +226,8 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleScan.setOnClickListener { toggleScanning() }
         binding.btnManualConnect.setOnClickListener { showManualIpDialog() }
+        binding.btnShowQr.setOnClickListener { showMyQrSheet() }
+        binding.btnScanQr.setOnClickListener { requestQrScan() }
         binding.btnSendClipboard.setOnClickListener { queueClipboardText() }
         binding.btnClearHistory.setOnClickListener {
             historyStore.clear()
@@ -784,9 +818,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun copyMyIp() {
         val ip = myIpAddress ?: return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("WaveShare IP", ip))
+        copyToClipboard("WaveShare IP", ip)
         Toast.makeText(this, getString(R.string.ip_copied, ip), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
     /** Tappable peer rows; empty state stays visible until a device appears. */
@@ -873,6 +911,146 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
+
+    // ---- QR pairing (내 QR 보기 · QR 스캔 연결) ----
+
+    /**
+     * My own pairing QR: a centered Ocean modal with a large black-on-white QR (white quiet
+     * zone included, so it scans in dark mode too), my device name, ip:port and a copy button.
+     * Only offered while nearby sharing is on, since the QR points at the receiver on that port.
+     */
+    private fun showMyQrSheet() {
+        if (!shareEnabled) {
+            Toast.makeText(this, R.string.qr_share_off_hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshMyIpDisplay()
+        val ip = myIpAddress
+        if (ip.isNullOrBlank()) {
+            Toast.makeText(this, R.string.qr_no_wifi_hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val port = UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT
+        val name = currentDeviceName()
+        val address = formatHostPort(ip, port)
+        val density = resources.displayMetrics.density
+        val qrSizePx = (280f * density).toInt().coerceAtLeast(480)
+        val bitmap = QrCodeBitmap.encode(QrPairingUri.encode(ip, port, name), qrSizePx)
+        if (bitmap == null) {
+            Toast.makeText(this, R.string.qr_generate_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sheet = SheetMyQrBinding.inflate(layoutInflater)
+        sheet.imgQr.setImageBitmap(bitmap)
+        sheet.txtAddress.text = getString(R.string.qr_sheet_address_format, ip, port)
+        sheet.txtName.text = name
+        sheet.btnCopyAddress.setOnClickListener {
+            copyToClipboard("WaveShare QR", address)
+            Toast.makeText(this, getString(R.string.qr_address_copied, address), Toast.LENGTH_SHORT).show()
+        }
+
+        dismissMyQrDialog()
+        val dialog = Dialog(this)
+        myQrDialog = dialog
+        sheet.btnCloseSheet.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { if (myQrDialog === dialog) myQrDialog = null }
+        dialog.setContentView(sheet.root)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.window?.setGravity(Gravity.CENTER)
+        val baseBottomPadding = sheet.root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(sheet.root) { view, insets ->
+            val barsBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+            view.updatePadding(bottom = baseBottomPadding + barsBottom)
+            insets
+        }
+        dialog.setOnShowListener {
+            val lp = dialog.window?.attributes
+            if (lp != null) {
+                val maxWidth = (420f * density).toInt()
+                lp.width = minOf(resources.displayMetrics.widthPixels - (32f * density).toInt(), maxWidth)
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                dialog.window?.attributes = lp
+            }
+            sheet.root.requestApplyInsets()
+        }
+        dialog.show()
+    }
+
+    /** Asks for CAMERA only now, when the user chose to scan a QR code. */
+    private fun requestQrScan() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchQrScanner()
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchQrScanner() {
+        runCatching { qrScannerLauncher.launch(QrScannerActivity.intent(this)) }.onFailure {
+            Toast.makeText(this, R.string.qr_scanner_unavailable, Toast.LENGTH_SHORT).show()
+            showManualIpDialog()
+        }
+    }
+
+    /** Permission denied: point to the address flow (and to app settings when Android stops asking). */
+    private fun showQrCameraDeniedDialog() {
+        val canAskAgain = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.qr_camera_permission_title)
+            .setMessage(R.string.qr_camera_permission_message)
+            .setNegativeButton(R.string.action_cancel, null)
+            .setPositiveButton(R.string.qr_manual_connect) { _, _ -> showManualIpDialog() }
+        if (!canAskAgain) {
+            builder.setNeutralButton(R.string.qr_open_app_settings) { _, _ ->
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+                runCatching { startActivity(intent) }
+            }
+        }
+        builder.show()
+    }
+
+    private fun handleQrScanResult(raw: String) {
+        when (val parsed = QrPairingUri.parse(raw, UdpDiscoveryEngine.DEFAULT_TRANSFER_PORT)) {
+            is QrPairResult.Valid -> connectToPairingTarget(parsed.target)
+            is QrPairResult.Invalid -> Toast.makeText(
+                this,
+                QrMessages.errorRes(parsed.reason),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    /**
+     * Hands the scanned endpoint to the same direct-connection flow a typed address uses. The
+     * QR's device name is a label only: the keys, the 6-digit SAS check and the receiver's
+     * accept/reject still come from the normal ECDH P-256 + HKDF + AES-256-GCM handshake.
+     */
+    private fun connectToPairingTarget(target: PairingTarget) {
+        val label = target.deviceName?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.peer_manual_display_name, target.host)
+        val endpoint = formatHostPort(target.host, target.port)
+        val peer = PeerDevice(
+            deviceId = "qr-${target.host}",
+            displayName = label,
+            model = target.host,
+            ipAddress = target.host,
+            transferPort = target.port,
+            lastSeenMs = System.currentTimeMillis()
+        )
+        getSharedPreferences(TransferForegroundService.PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_LAST_PEER_IP, endpoint).apply()
+        binding.txtScanStatus.text = getString(R.string.qr_connect_status, label, endpoint)
+        proceedToSendOrPick(peer)
+    }
+
+    private fun formatHostPort(host: String, port: Int): String =
+        if (host.contains(':')) "[$host]:$port" else "$host:$port"
 
     private fun proceedToSendOrPick(peer: PeerDevice) {
         if (pendingShareUris.isNotEmpty()) {
@@ -1273,6 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // The dialog belongs to this instance; the pending confirmation itself
         // survives and is re-shown by the next instance's onResume.
         dismissSendConfirmDialog()
+        dismissMyQrDialog()
         if (currentInstance?.get() === this) currentInstance = null
         getSharedPreferences(AppPreferences.PREFS_NAME, MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(prefsListener)
@@ -1281,6 +1460,17 @@ class MainActivity : AppCompatActivity() {
         dotAnimator?.cancel()
         dotAnimator = null
         binding.viewScanDot.alpha = 1f
+    }
+
+    override fun onDestroy() {
+        // A rotation while "내 QR 보기" is up would otherwise leak the dialog's window.
+        dismissMyQrDialog()
+        super.onDestroy()
+    }
+
+    private fun dismissMyQrDialog() {
+        myQrDialog?.dismiss()
+        myQrDialog = null
     }
 
     /**

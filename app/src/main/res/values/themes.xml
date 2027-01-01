@@ -43,6 +43,14 @@
     <!-- Base theme split out so values-v23 / values-night-v23 can override windowLightStatusBar. -->
     <style name="Theme.WaveShare" parent="Base.Theme.WaveShare" />
 
+    <!-- QR scanner: black chrome behind the live camera preview, light icons on the bars. -->
+    <style name="Theme.WaveShare.Scanner" parent="Theme.WaveShare">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="colorSurface">@android:color/black</item>
+    </style>
+
     <style name="Widget.WaveShare.Button" parent="Widget.Material3.Button">
         <item name="android:minHeight">50dp</item>
         <item name="android:insetTop">0dp</item>
