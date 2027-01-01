@@ -81,6 +81,10 @@ class HtmlViewerActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
         topBar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
+        if (items.size > 1) {
+            topBar.addView(barButton("‹", 22f) { moveTo(index - 1) })
+            topBar.addView(barButton("›", 22f) { moveTo(index + 1) })
+        }
         root.addView(topBar)
 
         progress = ProgressBar(this).apply {
@@ -192,9 +196,15 @@ class HtmlViewerActivity : AppCompatActivity() {
         }.getOrNull()
     }
 
+    private fun moveTo(newIndex: Int) {
+        if (items.isEmpty()) return
+        index = ((newIndex % items.size) + items.size) % items.size
+        load()
+    }
+
     private fun load() {
         val item = items.getOrNull(index) ?: return
-        titleView.text = item.name
+        titleView.text = if (items.size > 1) "${item.name} (${index + 1}/${items.size})" else item.name
         progress.visibility = View.VISIBLE
         lifecycleScope.launch {
             val html = withContext(Dispatchers.IO) { readText(item) }
