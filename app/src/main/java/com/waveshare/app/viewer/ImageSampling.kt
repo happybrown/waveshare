@@ -17,6 +17,21 @@ object ImageSampling {
     }
 
     /**
+     * Exact size after shrinking [width]x[height] so the longest side is [maxDim],
+     * preserving aspect ratio and never upscaling. Used for the resize edits, where
+     * power-of-two sampling alone would land well above or below the requested size.
+     */
+    fun scaledSize(width: Int, height: Int, maxDim: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || maxDim <= 0) return width to height
+        val longest = maxOf(width, height)
+        if (longest <= maxDim) return width to height
+        val scale = maxDim.toDouble() / longest
+        val w = (width * scale).toInt().coerceAtLeast(1)
+        val h = (height * scale).toInt().coerceAtLeast(1)
+        return w to h
+    }
+
+    /**
      * Picks a power-of-two sample size that keeps the decoded bitmap within [budgetBytes]
      * (ARGB_8888 = 4 bytes per pixel by default) while respecting [maxDim].
      */

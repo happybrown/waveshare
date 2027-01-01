@@ -84,25 +84,35 @@ class ImageViewerActivity : AppCompatActivity() {
 
     private var pendingBitmap: Bitmap? = null
     private var pendingQuality = 90
+    private var pendingFormat = Bitmap.CompressFormat.JPEG
 
     private val prefs by lazy { getSharedPreferences("viewer", MODE_PRIVATE) }
     private var slideshowMs = 5000L
 
-    private val saveLauncher = registerForActivityResult(
+    // Separate launchers per format so a PNG/WebP source keeps its transparency instead
+    // of being flattened to JPEG; everything else saves as JPEG as before.
+    private val saveJpegLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("image/jpeg")
-    ) { uri ->
+    ) { uri -> onSaveTargetChosen(uri) }
+
+    private val savePngLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> onSaveTargetChosen(uri) }
+
+    private fun onSaveTargetChosen(uri: Uri?) {
         val bmp = pendingBitmap
         pendingBitmap = null
         if (uri == null || bmp == null) {
             bmp?.recycle()
-            return@registerForActivityResult
+            return
         }
         val quality = pendingQuality
+        val format = pendingFormat
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     contentResolver.openOutputStream(uri)?.use { out ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                        bmp.compress(format, quality, out)
                     } ?: false
                 }.getOrDefault(false)
             }
@@ -348,11 +358,12 @@ class ImageViewerActivity : AppCompatActivity() {
             }
             holder.ssiv.setOnImageEventListener(object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
-                    holder.progress.visibility = View.GONE
+                    if (holder.bindToken == token) holder.progress.visibility = View.GONE
                 }
 
                 override fun onImageLoadError(e: Exception) {
-                    showError(holder, item)
+                    // A recycled holder may already show another item; ignore stale errors.
+                    if (holder.bindToken == token) showError(holder, item)
                 }
             })
 
@@ -363,12 +374,23 @@ class ImageViewerActivity : AppCompatActivity() {
                 when {
                     ext == "gif" -> {
                         holder.img.visibility = View.VISIBLE
-                        holder.progress.visibility = View.GONE
                         val data: Any = file ?: item.uri
-                        ViewerCoil.get(this@ImageViewerActivity)
-                        holder.img.load(
+                        // Enqueue on the viewer's own loader (GIF decoder, low-RAM budgets)
+                        // explicitly instead of relying on the Coil singleton.
+                        ViewerCoil.get(this@ImageViewerActivity).enqueue(
                             ImageRequest.Builder(this@ImageViewerActivity)
                                 .data(data)
+                                .target(holder.img)
+                                .listener(
+                                    onSuccess = { _, _ ->
+                                        if (holder.bindToken == token) {
+                                            holder.progress.visibility = View.GONE
+                                        }
+                                    },
+                                    onError = { _, _ ->
+                                        if (holder.bindToken == token) showError(holder, item)
+                                    }
+                                )
                                 .build()
                         )
                     }
@@ -600,9 +622,11 @@ class ImageViewerActivity : AppCompatActivity() {
                 2 -> applyEdit { rotate(it, -90f) }
                 3 -> applyEdit { flip(it, -1f, 1f) }
                 4 -> applyEdit { flip(it, 1f, -1f) }
-                5 -> applyEdit(maxDim = 2048) { it }
-                6 -> applyEdit(maxDim = 1080) { it }
-                7 -> applyEdit(quality = 80) { it }
+                5 -> applyEdit(resizeTo = 2048) { it }
+                6 -> applyEdit(resizeTo = 1080) { it }
+                // "용량 줄이기" must actually shrink the file, so it always saves JPEG
+                // (a PNG copy would ignore the quality and stay large).
+                7 -> applyEdit(quality = 80, forceJpeg = true) { it }
             }
             true
         }
@@ -611,30 +635,76 @@ class ImageViewerActivity : AppCompatActivity() {
 
     // ---- edits ----
 
-    private fun applyEdit(maxDim: Int = 2048, quality: Int = 90, transform: (Bitmap) -> Bitmap) {
+    /**
+     * [resizeTo] set: the copy's longest side is scaled to exactly that many pixels.
+     * Otherwise (rotate/flip/compress) the decode cap is generous so the copy is not
+     * silently shrunk; the memory budget in [decodeForEdit] still bounds the bitmap.
+     */
+    private fun applyEdit(
+        resizeTo: Int? = null,
+        quality: Int = 90,
+        forceJpeg: Boolean = false,
+        transform: (Bitmap) -> Bitmap
+    ) {
         val item = items.getOrNull(index) ?: return
         lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) { decodeForEdit(item, maxDim) }
+            val bmp = withContext(Dispatchers.IO) { decodeForEdit(item, resizeTo ?: 4096) }
             if (bmp == null) {
                 toast(getString(R.string.viewer_edit_failed))
                 return@launch
             }
-            val out = withContext(Dispatchers.IO) { runCatching { transform(bmp) }.getOrNull() }
-            if (out == null) {
+            val transformed = withContext(Dispatchers.IO) {
+                runCatching { transform(bmp) }.getOrNull()
+            }
+            if (transformed == null) {
                 toast(getString(R.string.viewer_edit_failed))
                 return@launch
             }
+            val out = if (resizeTo != null) {
+                val scaled = withContext(Dispatchers.IO) {
+                    runCatching { scaleExact(transformed, resizeTo) }.getOrNull()
+                }
+                if (scaled == null) {
+                    transformed.recycle()
+                    toast(getString(R.string.viewer_edit_failed))
+                    return@launch
+                }
+                scaled
+            } else {
+                transformed
+            }
+            // A previous edit that never got saved must not leak its bitmap.
+            pendingBitmap?.recycle()
             pendingBitmap = out
             pendingQuality = quality
+            val ext = ViewerKind.extensionOf(item.name)
+            val keepPng = !forceJpeg && (ext == "png" || ext == "webp")
+            pendingFormat = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
             val base = item.name.substringBeforeLast('.', item.name)
             val suffix = when {
-                maxDim == 1080 -> "-1080"
-                quality == 80 -> "-80"
+                resizeTo == 1080 -> "-1080"
+                resizeTo == 2048 -> "-2048"
+                quality == 80 && !keepPng -> "-80"
                 else -> "-edit"
             }
-            runCatching { saveLauncher.launch("$base$suffix.jpg") }
-                .onFailure { toast(getString(R.string.viewer_edit_failed)) }
+            val fileName = "$base$suffix." + if (keepPng) "png" else "jpg"
+            runCatching {
+                if (keepPng) savePngLauncher.launch(fileName) else saveJpegLauncher.launch(fileName)
+            }.onFailure {
+                if (pendingBitmap === out) pendingBitmap = null
+                out.recycle()
+                toast(getString(R.string.viewer_edit_failed))
+            }
         }
+    }
+
+    /** Scales [src] so its longest side is exactly [maxDim] (never upscales). */
+    private fun scaleExact(src: Bitmap, maxDim: Int): Bitmap {
+        val (w, h) = ImageSampling.scaledSize(src.width, src.height, maxDim)
+        if (w == src.width && h == src.height) return src
+        val out = Bitmap.createScaledBitmap(src, w, h, true)
+        if (out !== src) src.recycle()
+        return out
     }
 
     private fun rotate(src: Bitmap, degrees: Float): Bitmap {

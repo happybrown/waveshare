@@ -74,7 +74,10 @@ class MediaViewerActivity : AppCompatActivity() {
         val token = intent.getLongExtra(ViewerLauncher.EXTRA_TOKEN, -1L)
         val startIndex = intent.getIntExtra(ViewerLauncher.EXTRA_INDEX, 0)
         items = ViewerSession.itemsFor(token).ifEmpty { listOf(itemFromIntent()) }
-        if (items.isEmpty()) {
+        // Reopened from the media notification after process death: no session and no
+        // item extras, so there is nothing to play. Say so instead of a blank screen.
+        if (items.isEmpty() || items.all { it.name.isEmpty() && it.uri == Uri.EMPTY }) {
+            toast(getString(R.string.viewer_media_error))
             finish()
             return
         }
@@ -88,12 +91,29 @@ class MediaViewerActivity : AppCompatActivity() {
         connect()
     }
 
+    /** True when onStop paused a playing video, so onStart can resume it. */
+    private var pausedByStop = false
+
+    override fun onStart() {
+        super.onStart()
+        if (pausedByStop) {
+            pausedByStop = false
+            runCatching { controller?.play() }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         savePosition()
-        // Background playback is intended for audio only; stop video when the viewer is closing.
-        if (isFinishing && !isAudio) {
-            runCatching { controller?.stop() }
+        // Background playback is intended for audio only. A closing viewer stops video
+        // outright; going home (not finishing) pauses it and onStart resumes.
+        if (!isAudio) {
+            if (isFinishing) {
+                runCatching { controller?.stop() }
+            } else if (controller?.isPlaying == true) {
+                pausedByStop = true
+                runCatching { controller?.pause() }
+            }
         }
     }
 

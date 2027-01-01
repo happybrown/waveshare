@@ -94,6 +94,18 @@ class ViewerCacheTest {
     }
 
     @Test
+    fun cleanupPlanDoesNotProtectFarFutureTimestampsForever() {
+        val now = 1_000_000_000L
+        val files = listOf(
+            ViewerCache.CacheFile("future", 100, now + 365L * 24 * 60 * 60 * 1000),
+            ViewerCache.CacheFile("kept-future", 100, now + 365L * 24 * 60 * 60 * 1000),
+            ViewerCache.CacheFile("fresh", 100, now - 1_000)
+        )
+        val plan = ViewerCache.cleanupPlan(files, 1000, now, keep = setOf("kept-future"))
+        assertEquals(listOf("future"), plan)
+    }
+
+    @Test
     fun cleanupPlanEvictsLeastRecentlyUsedOverCap() {
         val now = 1_000_000_000L
         val files = listOf(

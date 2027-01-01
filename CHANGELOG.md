@@ -3,6 +3,17 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.25.1] - 2027-01-01
+### Fixed
+- **뷰어 완성도 후속 개선 (v0.25.0 리뷰 권장 사항 반영)**:
+  - 큰 EPUB 챕터·DOCX·XLSX 공유 문자열이 상한을 넘으면 통째로 안 열리던 것을, 읽을 수 있는 앞부분을 절단 안내와 함께 보여 주도록 바꿨다 (`EpubReader`, `OfficeText`). EPUB 본문에 섞이던 `script`/`style` 내용을 빼고 표 셀을 탭으로 구분한다.
+  - 사진 편집: 2048/1080 줄이기가 정확한 픽셀 크기로 저장되고, 회전·반전·압축은 더 이상 조용히 축소되지 않는다. PNG/WebP는 투명도를 유지한 채 PNG로 저장한다 (`ImageViewerActivity`, `ImageSampling.scaledSize`).
+  - 미디어: 홈으로 나가면 영상이 일시정지됐다가 돌아오면 이어 재생되고, 음악은 화면을 꺼도 끊기지 않으며(`WAKE_MODE_LOCAL`) 미디어 알림을 누르면 뷰어로 돌아온다 (`MediaViewerActivity`, `PlaybackService`).
+  - 뷰어 캐시: 시계 오차로 미래 시각이 찍힌 파일이 영원히 보호되지 않도록 했다 (`ViewerCache`).
+  - 깨진 GIF는 빈 화면 대신 오류 안내와 "다른 앱으로 열기"를 보여 주고, 빠르게 넘길 때 이전 사진의 오류가 새 사진에 뜨지 않도록 했다.
+  - 파일 목록에서 파일을 짧게 누르면 내장 뷰어로 먼저 열리고, 지원하지 않는 형식만 외부 앱으로 넘어간다. 길게 누르기 메뉴의 "다른 앱으로 열기"는 그대로 외부 앱을 쓴다. ZIP 안 파일도 같다.
+  - "용량 줄이기"는 PNG/WebP에서도 실제로 줄어들도록 JPEG로 저장한다.
+
 ## [0.25.0] - 2027-01-01
 ### Added
 - **파일 뷰어 모음 (사진·텍스트·HEX·PDF·EPUB·오피스·미디어·폰트·APK·HTML)** — 파일 목록에서 파일을 누르면 외부 앱 대신 WaveShare 안에서 바로 열린다. 갤럭시 탭 A6(안드로이드 5.1.1, API 22)까지 지원한다.

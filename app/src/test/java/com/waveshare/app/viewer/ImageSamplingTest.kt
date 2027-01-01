@@ -35,6 +35,20 @@ class ImageSamplingTest {
     }
 
     @Test
+    fun scaledSizeHitsExactLongestSide() {
+        assertEquals(1080 to 810, ImageSampling.scaledSize(4000, 3000, 1080))
+        assertEquals(810 to 1080, ImageSampling.scaledSize(3000, 4000, 1080))
+        assertEquals(2048 to 1152, ImageSampling.scaledSize(3840, 2160, 2048))
+    }
+
+    @Test
+    fun scaledSizeNeverUpscales() {
+        assertEquals(800 to 600, ImageSampling.scaledSize(800, 600, 1080))
+        assertEquals(1080 to 600, ImageSampling.scaledSize(1080, 600, 1080))
+        assertEquals(0 to 0, ImageSampling.scaledSize(0, 0, 1080))
+    }
+
+    @Test
     fun chooseSampleNeverGoesBelowOne() {
         assertEquals(1, ImageSampling.chooseSample(10, 10, 1024, 1024L))
     }
