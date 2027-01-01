@@ -3,8 +3,6 @@ package com.waveshare.app.update
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -19,15 +17,13 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import android.app.Dialog
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
-import androidx.core.view.updatePadding
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.waveshare.app.R
 import com.waveshare.app.databinding.SheetUpdateBinding
+import com.waveshare.app.ui.DialogLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -373,28 +369,11 @@ object UpdateSheet {
 
         dialog = Dialog(activity)
         dialog.setContentView(v.root)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialog.window?.setGravity(Gravity.CENTER)
-
-        // The sheet window is edge-to-edge and Material pads nothing for the navigation bar,
-        // so the root adds the system-bar inset under its own padding: the answers
-        // (이 버전 건너뛰기 / 나중에 / 업데이트) then sit clear of 3-button and gesture bars.
-        val baseBottomPadding = v.root.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(v.root) { view, insets ->
-            val barsBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
-            view.updatePadding(bottom = baseBottomPadding + barsBottom)
-            insets
-        }
-
-        dialog.setOnShowListener {
-            val lp = dialog.window?.attributes
-            if (lp != null) {
-                lp.width = minOf(activity.resources.displayMetrics.widthPixels - px(32), px(MAX_SHEET_WIDTH_DP))
-                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                dialog.window?.attributes = lp
-            }
-            v.root.requestApplyInsets()
-        }
+        // Width, centering and the navigation-bar bottom padding are set before show(), so the
+        // first frame is already final: the answers (이 버전 건너뛰기 / 나중에 / 업데이트) sit
+        // clear of 3-button and gesture bars without a resize or re-pad jump after the sheet
+        // appears.
+        DialogLayout.prepareCenteredSheet(dialog, activity, v.root, MAX_SHEET_WIDTH_DP)
         dialog.setOnDismissListener {
             closed = true
             sessionJob?.cancel()

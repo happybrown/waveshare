@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.20.2] - 2027-01-01
+### Fixed
+- **커스텀 팝업 2단 점프 수정 (`ui/DialogLayout`, `update/UpdateSheet`, `showMyQrSheet`)**: 업데이트 시트와 **내 QR 보기** 창이 `show()` 뒤(`setOnShowListener`)에 창 폭을 `화면폭 − 32dp`로 바꾸고 `requestApplyInsets()`를 호출해, 좁은 기본 폭으로 먼저 그려진 뒤 넓어지며 위로 툭 밀리는 2단 점프가 있었다.
+  - 두 창 모두 `setContentView` 직후, `show()` **전에** 창 폭·`Gravity.CENTER`·투명 배경·하단 내비게이션 바 인셋 패딩을 한 번에 설정한다(`DialogLayout.prepareCenteredSheet`). 첫 프레임부터 최종 크기·위치다.
+  - 폭 계산은 공용 순수 헬퍼 `DialogLayout.sheetWidthPx`(화면폭 − 좌우 16dp 여백, 최대 560dp(업데이트 시트)·420dp(내 QR) 상한, 0px=MATCH_PARENT가 되지 않도록 최소 1px)로 통일했다.
+  - 하단 인셋은 `ViewCompat.getRootWindowInsets(activity.window.decorView)`의 `systemBars().bottom`을 미리 반영하고, 리스너는 이후 시스템 바가 바뀔 때(회전·제스처/3버튼 전환) 값이 다를 때만 `updatePadding`을 호출한다(`DialogLayout.applyBottomInsetPadding`).
+  - 단위 테스트 `DialogLayoutTest` 10개 추가(폭 계산·상한·여백·말단 화면·패딩 계산, 전체 273개).
+
 ## [0.20.1] - 2027-01-01
 ### Added
 - **업데이트 완료 알림 (`update/PackageReplacedReceiver`)**: 인앱 업데이트로 앱이 새 버전으로 바뀌면 시스템이 보내는 `ACTION_MY_PACKAGE_REPLACED`를 받아 **`WaveShare 업데이트 완료`** / **`새 버전(vX.Y.Z)이 설치됐어요. 탭해서 바로 열기`** 알림을 띄운다. 탭하면 `MainActivity`가 새 태스크로 열리며(`FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`, `FLAG_UPDATE_CURRENT` + API 23+ `FLAG_IMMUTABLE`), 알림은 자동으로 사라진다(`setAutoCancel`).
