@@ -13,7 +13,9 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.InputStream
+import java.net.SocketTimeoutException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -62,6 +64,39 @@ data class TransferProgress(
 )
 
 /**
+ * Input stream with a total stage deadline. `Socket.soTimeout` only bounds
+ * each individual read, so a slow-drip peer resets it forever; here every
+ * read also checks [deadlineMs] and shrinks the socket timeout to the time
+ * left, so the stage ends at the deadline however slowly bytes arrive.
+ */
+internal class DeadlineInputStream(
+    private val socket: Socket,
+    input: InputStream
+) : FilterInputStream(input) {
+    @Volatile var deadlineMs: Long = Long.MAX_VALUE
+
+    fun arm(durationMs: Long) {
+        deadlineMs = System.currentTimeMillis() + durationMs
+    }
+
+    private fun checkDeadline() {
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining <= 0L) throw SocketTimeoutException("Stage deadline exceeded")
+        socket.soTimeout = minOf(remaining, Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
+    }
+
+    override fun read(): Int {
+        checkDeadline()
+        return super.read()
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        checkDeadline()
+        return super.read(b, off, len)
+    }
+}
+
+/**
  * Full M2 encrypted TCP transfer protocol:
  * HELLO commit/reveal (handshake v3, see [LanCrypto.HANDSHAKE_VERSION]: both peers commit to
  * H(role ‖ ECDH P-256 public key ‖ nonce) before revealing key+nonce, so neither side -- and no
@@ -82,6 +117,25 @@ object TransferProtocol {
     /** While receiving, persist `.part.meta` at least this often so a hard kill can still resume. */
     internal const val PART_META_INTERVAL_BYTES = 16L * 1024 * 1024
     private const val TRANSFER_IO_TIMEOUT_MS = 30_000
+
+    /** Total cap for one transfer (all files together), not just per file. */
+    internal const val MAX_TOTAL_BYTES = 40L * 1024 * 1024 * 1024 // 40 GB
+
+    // Stage deadlines: soTimeout alone is a per-read inactivity timeout, so a
+    // peer dripping one byte at a time could hold a receive slot forever
+    // (slowloris). Each stage also gets a total deadline enforced by
+    // DeadlineInputStream, after which the session is cut.
+    internal const val HANDSHAKE_DEADLINE_MS = 30_000L
+    internal const val PAIR_DEADLINE_MS = 80_000L // sender SAS dialog / receiver prompt window
+    /** No chunk progress for this long ends the session (empty chunks do not reset it). */
+    internal const val CHUNK_PROGRESS_DEADLINE_MS = 60_000L
+    internal const val MAX_EMPTY_CHUNKS = 100
+    private const val PROGRESS_THROTTLE_MS = 250L
+
+    private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+
+    /** A declared SHA-256 must be 64 lowercase hex chars; anything else is refused up front. */
+    internal fun isValidSha256(raw: String): Boolean = SHA256_REGEX.matches(raw.lowercase())
     /** Sender's wait for PAIR_ACCEPT/REJECT; PairPromptTiming derives its cap from this. */
     internal const val PAIR_WAIT_TIMEOUT_MS = 75_000L // > 60s receiver prompt timeout
     private val MIME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9!#\$&^_.+-]{0,63}\$")
@@ -352,8 +406,10 @@ object TransferProtocol {
         socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
 
         return socket.use { s ->
-            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+            val deadlineIn = DeadlineInputStream(s, s.getInputStream())
+            val input = DataInputStream(BufferedInputStream(deadlineIn))
             val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            deadlineIn.arm(HANDSHAKE_DEADLINE_MS)
 
             // 1. Handshake v3, commit phase: exchange H(role ‖ pub ‖ nonce) + name
             // before either side reveals its key, so the SAS cannot be ground.
@@ -436,10 +492,11 @@ object TransferProtocol {
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REQ, pairReq.toString().toByteArray(Charsets.UTF_8))
 
-                // Allow receiver up to 60s to tap Accept/Reject without premature sender timeout.
-                s.soTimeout = PAIR_WAIT_TIMEOUT_MS.toInt()
+                // Allow receiver up to 60s to tap Accept/Reject without premature sender
+                // timeout, but bound the whole wait so a drip cannot extend it.
+                deadlineIn.arm(PAIR_DEADLINE_MS)
                 val (respType, _) = readEncrypted(input, cipher)
-                s.soTimeout = TRANSFER_IO_TIMEOUT_MS
+                deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                 if (respType != FrameCodec.TYPE_PAIR_ACCEPT) {
                     onProgress(TransferProgress(false, "SEND", "", 0, grandTotal, 0, "상대방이 거절했습니다."))
                     return false
@@ -447,6 +504,7 @@ object TransferProtocol {
 
                 // 4. Stream each file with resume offset accurately reflected in progress
                 var totalSent = 0L
+                var lastProgressAtMs = 0L
                 val startedAt = System.currentTimeMillis()
                 for ((meta, openStream) in files) {
                     val metaJson = JSONObject().apply {
@@ -483,9 +541,17 @@ object TransferProtocol {
                             if (read <= 0) break
                             val chunk = if (read == buf.size) buf else buf.copyOf(read)
                             writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_CHUNK, chunk)
+                            // Sending is progress too: the ACK read after a long
+                            // upload must not inherit an expired deadline.
+                            deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                             sentForFile += read
                             totalSent += read
-                            val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
+                            // Throttle: a progress event per chunk floods the
+                            // notification/UI on fast links for no benefit.
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastProgressAtMs < PROGRESS_THROTTLE_MS) continue
+                            lastProgressAtMs = nowMs
+                            val elapsedSec = maxOf(0.05, (nowMs - startedAt) / 1000.0)
                             onProgress(
                                 TransferProgress(
                                     active = true,
@@ -557,6 +623,13 @@ object TransferProtocol {
         },
         onFileCommitted: (file: File, fellBack: Boolean, peerName: String) -> Unit = { _, _, _ -> },
         onProgress: (TransferProgress) -> Unit = {},
+        /**
+         * Cross-session storage reservation: called with the declared total before the
+         * pair prompt; returning false rejects before prompting. [onReleaseStorage] is
+         * called exactly once when the session ends after a successful reserve.
+         */
+        onReserveStorage: (totalBytes: Long) -> Boolean = { true },
+        onReleaseStorage: (totalBytes: Long) -> Unit = {},
         /** How many newly received bytes between `.part.meta` writes (tests use a tiny value). */
         partMetaIntervalBytes: Long = PART_META_INTERVAL_BYTES
     ): Boolean {
@@ -566,9 +639,16 @@ object TransferProtocol {
         socket.keepAlive = true
         socket.soTimeout = TRANSFER_IO_TIMEOUT_MS
 
+        // Drop abandoned .part files from long-dead sessions (never ones a live
+        // session has claimed) so interrupted receives do not accumulate forever.
+        runCatching {
+            PartCleanup.cleanupStaleParts(stagingDir, System.currentTimeMillis(), protectedPaths = claimedPartFiles)
+        }
         return socket.use { s ->
-            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+            val deadlineIn = DeadlineInputStream(s, s.getInputStream())
+            val input = DataInputStream(BufferedInputStream(deadlineIn))
             val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            deadlineIn.arm(HANDSHAKE_DEADLINE_MS)
 
             // 1. Handshake v3, commit phase: the sender's commitment + name arrive
             // first; we answer with our own commitment before seeing its key.
@@ -615,14 +695,14 @@ object TransferProtocol {
             val (s2rKey, r2sKey) =
                 LanCrypto.deriveDirectionalKeys(shared, LanCrypto.deriveHkdfSalt(transcript))
             val cipher = LanSessionCipher(sendKey = r2sKey, recvKey = s2rKey, roleSalt = LanCrypto.ROLE_RECEIVER)
-
+            var reservedTotal = -1L
+            try {
             cipher.use {
                 // 3. Decrypt PAIR_REQ and validate metadata bounds. The sender may still be
                 // looking at its SAS confirm dialog, so allow the pair-wait window here too
                 // instead of the shorter transfer IO timeout.
-                s.soTimeout = PAIR_WAIT_TIMEOUT_MS.toInt()
+                deadlineIn.arm(PAIR_DEADLINE_MS)
                 val (reqType, reqPayload) = readEncrypted(input, cipher)
-                s.soTimeout = TRANSFER_IO_TIMEOUT_MS
                 require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }
                 val reqJson = JSONObject(String(reqPayload, Charsets.UTF_8))
                 val arr = reqJson.getJSONArray("files")
@@ -634,7 +714,13 @@ object TransferProtocol {
                     val o = arr.getJSONObject(i)
                     val size = o.getLong("size")
                     require(size in 0..MAX_FILE_BYTES) { "Invalid file size: $size" }
+                    require(isValidSha256(o.getString("sha256"))) {
+                        "Invalid sha256 format for ${o.optString("name")}"
+                    }
                     computedTotal += size
+                    require(computedTotal <= MAX_TOTAL_BYTES) {
+                        "Declared total exceeds cap: $computedTotal"
+                    }
                     approvedFiles.add(
                         FileItemMeta(
                             name = FrameCodec.sanitizeFileName(o.getString("name")),
@@ -663,12 +749,19 @@ object TransferProtocol {
                     senderAddress = s.inetAddress?.hostAddress ?: ""
                 )
 
+                if (!onReserveStorage(computedTotal)) {
+                    writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REJECT, "{}".toByteArray(Charsets.UTF_8))
+                    return false
+                }
+                reservedTotal = computedTotal
                 val accepted = onPairRequest(incoming)
                 if (!accepted) {
                     writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_REJECT, "{}".toByteArray(Charsets.UTF_8))
                     return false
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_ACCEPT, "{}".toByteArray(Charsets.UTF_8))
+                // Chunk-progress deadline starts now, after the prompt wait.
+                deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
 
                 // 4. Receive each file strictly matching approved PAIR_REQ entry
                 var totalReceived = 0L
@@ -676,6 +769,7 @@ object TransferProtocol {
                 var claimedPart: File? = null
                 try {
                 for (expectedMeta in approvedFiles) {
+                    deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                     val (metaType, metaPayload) = readEncrypted(input, cipher)
                     require(metaType == FrameCodec.TYPE_FILE_META) { "Expected FILE_META" }
                     val metaJson = JSONObject(String(metaPayload, Charsets.UTF_8))
@@ -755,6 +849,8 @@ object TransferProtocol {
                         }
                     }
                     var metaSavedAtBytes = resumeOffset
+                    var emptyChunks = 0
+                    var lastProgressAtMs = 0L
                     try {
                         FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
                             while (fileBytes < fileSize) {
@@ -764,6 +860,16 @@ object TransferProtocol {
                                 require(chunk.size.toLong() <= remaining) {
                                     "Received chunk exceeds declared file size ($fileSize)"
                                 }
+                                if (chunk.isEmpty()) {
+                                    // Empty chunks make no progress: cap them and do
+                                    // not let them extend the progress deadline.
+                                    require(++emptyChunks <= MAX_EMPTY_CHUNKS) {
+                                        "Too many empty chunks"
+                                    }
+                                    continue
+                                }
+                                emptyChunks = 0
+                                deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                                 fos.write(chunk)
                                 fileBytes += chunk.size
                                 totalReceived += chunk.size
@@ -776,7 +882,12 @@ object TransferProtocol {
                                     writePartMeta(partFile, expectedSha, fileBytes, prefixSha)
                                     metaSavedAtBytes = fileBytes
                                 }
-                                val elapsedSec = maxOf(0.05, (System.currentTimeMillis() - startedAt) / 1000.0)
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastProgressAtMs < PROGRESS_THROTTLE_MS &&
+                                    fileBytes < fileSize
+                                ) continue
+                                lastProgressAtMs = nowMs
+                                val elapsedSec = maxOf(0.05, (nowMs - startedAt) / 1000.0)
                                 onProgress(
                                     TransferProgress(
                                         active = true,
@@ -870,6 +981,9 @@ object TransferProtocol {
                 onProgress(TransferProgress(false, "RECV", "", computedTotal, computedTotal, 0, "수신 완료 (${approvedFiles.size}개)"))
                 true
             }
+            } finally {
+                if (reservedTotal >= 0L) onReleaseStorage(reservedTotal)
+            }
         }
     }
 
@@ -900,8 +1014,14 @@ class TransferServer(
      * A receive session died with an exception (dropped Wi-Fi, storage error, commit failure).
      * Never called for a session cut short by [stop]: that is a normal shutdown.
      */
-    private val onSessionError: (Throwable) -> Unit = {}
+    private val onSessionError: (Throwable) -> Unit = {},
+    /** Cross-session storage reservation, forwarded to each receive session. */
+    private val onReserveStorage: (totalBytes: Long) -> Boolean = { true },
+    private val onReleaseStorage: (totalBytes: Long) -> Unit = {}
 ) {
+    // Per-IP admission: caps concurrent connections and handshake attempts per
+    // minute, so one peer cannot hold all slots or grind SAS codes online.
+    private val rateLimiter = IpRateLimiter()
     @Volatile private var running = false
     @Volatile private var serverSocket: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(maxConcurrent)
@@ -949,16 +1069,23 @@ class TransferServer(
                     runCatching { client.close() }
                     break
                 }
+                val clientIp = client.inetAddress?.hostAddress ?: ""
+                if (!rateLimiter.tryAcquire(clientIp, System.currentTimeMillis())) {
+                    runCatching { client.close() }
+                    continue
+                }
                 if (!slots.tryAcquire()) {
                     // Reject excess spam connections immediately without stalling accept().
+                    rateLimiter.release(clientIp)
                     runCatching { client.close() }
                     continue
                 }
                 clients.add(client)
                 activeSessions.incrementAndGet()
                 try {
-                    pool.execute { handleClient(client) }
+                    pool.execute { handleClient(client, clientIp) }
                 } catch (e: RejectedExecutionException) {
+                    rateLimiter.release(clientIp)
                     // stop() shut the pool down between accept() and execute(): a normal
                     // shutdown race, not a receive failure (no error callback, no stuck count).
                     activeSessions.decrementAndGet()
@@ -987,7 +1114,7 @@ class TransferServer(
      * event when it ends), and when a session dies with an exception without any final event
      * a failure event is synthesized so the notification/UI never stay stuck on "수신 중".
      */
-    private fun handleClient(client: Socket) {
+    private fun handleClient(client: Socket, clientIp: String) {
         var failure: Throwable? = null
         var terminal: TransferProgress? = null
         try {
@@ -998,6 +1125,8 @@ class TransferServer(
                 onPairRequest = onPairRequest,
                 onCommitFile = onCommitFile,
                 onFileCommitted = onFileCommitted,
+                onReserveStorage = onReserveStorage,
+                onReleaseStorage = onReleaseStorage,
                 onProgress = { progress ->
                     if (progress.active) {
                         onProgress(progress)
@@ -1019,6 +1148,7 @@ class TransferServer(
             }
         } finally {
             clients.remove(client)
+            rateLimiter.release(clientIp)
             slots.release()
             val remaining = activeSessions.decrementAndGet()
             if (remaining <= 0 && running) {
