@@ -4,8 +4,10 @@ import com.waveshare.app.ui.ActionItem
 import com.waveshare.app.ui.SystemBarInsets
 import com.waveshare.app.ui.WaveSheet
 import android.content.ComponentName
+import android.content.pm.ActivityInfo
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -23,6 +25,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -30,11 +33,13 @@ import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
@@ -78,7 +83,22 @@ class MediaViewerActivity : AppCompatActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleView: TextView
     private lateinit var counterView: TextView
-    private var mediaNav: ViewerChrome.NavButtons? = null
+    private var centerControls: LinearLayout? = null
+    private var centerPrev: ImageView? = null
+    private var centerPlayPause: ImageView? = null
+    private var centerNext: ImageView? = null
+    private var speedButton: TextView? = null
+    private var lockOverlay: FrameLayout? = null
+    private var unlockButton: ImageView? = null
+
+    /** Video chrome (top/bottom bars) follows the PlayerView controller visibility. */
+    private var chromeVisible = true
+
+    /** Touch+rotation lock: touches are swallowed and orientation is pinned. */
+    private var touchLocked = false
+    private var videoSpeed = 1.0f
+    private val chromeHandler = Handler(Looper.getMainLooper())
+    private val hideUnlockRunnable = Runnable { unlockButton?.visibility = View.GONE }
 
     private var items: List<ViewerItem> = emptyList()
     private var index = 0
@@ -169,6 +189,7 @@ class MediaViewerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!isAudio) applyImmersive(chromeVisible && !touchLocked)
         if (isAudio) {
             musicUi?.turntable?.resumeAnimations()
             syncTransportUi()
@@ -205,7 +226,17 @@ class MediaViewerActivity : AppCompatActivity() {
         }
     }
 
+    override fun onBackPressed() {
+        // While locked, Back only reveals the unlock button instead of leaving.
+        if (!isAudio && touchLocked) {
+            showUnlockButtonTemporarily()
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
+        chromeHandler.removeCallbacksAndMessages(null)
         playGeneration++
         metaGeneration++
         stopMusicTicker()
@@ -228,10 +259,18 @@ class MediaViewerActivity : AppCompatActivity() {
 
         val pv = PlayerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
-            // Playlist switching is handled by the bottom-bar buttons so ZIP entries can be
+            // Playlist switching is handled by the center overlay so ZIP entries can be
             // extracted lazily one at a time.
             setShowNextButton(false)
             setShowPreviousButton(false)
+            // Samsung-gallery style: controls (and our chrome + system bars with them)
+            // fade out on their own and a tap brings them back.
+            controllerShowTimeoutMs = CONTROLLER_TIMEOUT_MS
+            setControllerVisibilityListener(
+                PlayerView.ControllerVisibilityListener { visibility ->
+                    if (!touchLocked) setChromeVisible(visibility == View.VISIBLE)
+                }
+            )
         }
         playerView = pv
         root.addView(pv)
@@ -243,19 +282,197 @@ class MediaViewerActivity : AppCompatActivity() {
         counterView = top.addPill()
         root.addView(topBar)
 
+        // Center transport overlay: big previous / play-pause / next, like Samsung Gallery.
+        centerPrev = centerButton(
+            R.drawable.ic_skip_previous, getString(R.string.viewer_prev_media), 56, 13
+        ) { skip(-1) }
+        centerPlayPause = centerButton(
+            R.drawable.ic_pause_filled, getString(R.string.viewer_media_pause), 72, 18
+        ) { toggleVideoPlayPause() }
+        centerNext = centerButton(
+            R.drawable.ic_skip_next, getString(R.string.viewer_next_media), 56, 13
+        ) { skip(1) }
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.CENTER }
+            addView(centerPrev)
+            addView(centerPlayPause)
+            addView(centerNext)
+        }
+        centerControls = center
+        root.addView(center)
+
         val bottom = ViewerChrome.bottomBar(this, scrim = true)
         bottomBar = bottom.view
         bottomBar.layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.BOTTOM }
-        val prev = bottom.icon(R.drawable.ic_skip_previous, getString(R.string.viewer_prev_media)) { skip(-1) }
-        val next = bottom.icon(R.drawable.ic_skip_next, getString(R.string.viewer_next_media)) { skip(1) }
-        mediaNav = ViewerChrome.NavButtons(prev, next)
-        bottom.text(getString(R.string.viewer_media_speed)) { showSpeedMenu() }
+        // The speed button shows the current value (1.0x by default), not just "배속".
+        speedButton = bottom.text(formatSpeedLabel(videoSpeed)) { showSpeedMenu() }.apply {
+            contentDescription = getString(R.string.viewer_media_speed)
+        }
+        bottom.text(getString(R.string.viewer_media_resize)) { cycleResize() }
         bottom.text(getString(R.string.viewer_media_subtitle)) { showSubtitleMenu() }
+        bottom.icon(R.drawable.ic_lock_open, getString(R.string.viewer_media_lock)) {
+            setTouchLocked(true)
+        }
         bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         root.addView(bottomBar)
 
+        // Touch lock overlay: swallows every touch; tapping reveals the unlock button.
+        unlockButton = centerButton(
+            R.drawable.ic_lock, getString(R.string.viewer_media_unlock), 52, 13
+        ) { setTouchLocked(false) }.apply {
+            layoutParams = FrameLayout.LayoutParams(dp(52), dp(52)).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+                marginEnd = dp(20)
+                bottomMargin = dp(24)
+            }
+            visibility = View.GONE
+        }
+        val overlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnTouchListener { _, _ ->
+                showUnlockButtonTemporarily()
+                true
+            }
+            addView(unlockButton)
+        }
+        lockOverlay = overlay
+        root.addView(overlay)
+
         updateTitle()
         return root
+    }
+
+    /** One round scrim button of the center transport / unlock overlay. */
+    private fun centerButton(
+        iconRes: Int,
+        desc: String,
+        sizeDp: Int,
+        paddingDp: Int,
+        onClick: () -> Unit
+    ): ImageView = ImageView(this).apply {
+        setImageResource(iconRes)
+        imageTintList = ColorStateList.valueOf(Color.WHITE)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(paddingDp), dp(paddingDp), dp(paddingDp), dp(paddingDp))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0x66000000)
+        }
+        contentDescription = desc
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
+            marginStart = dp(14)
+            marginEnd = dp(14)
+        }
+    }
+
+    /**
+     * Shows/hides the video chrome together with the system bars (immersive mode).
+     * The center transport stays up while paused even after the bars fade, so a
+     * paused video always offers play/previous/next without a first tap.
+     */
+    private fun setChromeVisible(visible: Boolean) {
+        if (isAudio) return
+        chromeVisible = visible
+        val v = if (visible) View.VISIBLE else View.GONE
+        topBar.visibility = v
+        bottomBar.visibility = v
+        updateCenterVisibility()
+        applyImmersive(visible)
+    }
+
+    private fun updateCenterVisibility() {
+        val playing = runCatching { controller?.isPlaying }.getOrNull() == true
+        centerControls?.visibility =
+            if (!touchLocked && (chromeVisible || !playing)) View.VISIBLE else View.GONE
+    }
+
+    private fun applyImmersive(showBars: Boolean) {
+        if (isAudio) return
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showBars) {
+                show(WindowInsetsCompat.Type.systemBars())
+            } else {
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    /** Locks/unlocks touches and rotation together, like Samsung Gallery's lock. */
+    private fun setTouchLocked(locked: Boolean) {
+        if (isAudio) return
+        touchLocked = locked
+        if (locked) {
+            lockOverlay?.visibility = View.VISIBLE
+            playerView?.useController = false
+            setChromeVisible(false)
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            showUnlockButtonTemporarily()
+            toast(getString(R.string.viewer_media_locked))
+        } else {
+            chromeHandler.removeCallbacks(hideUnlockRunnable)
+            unlockButton?.visibility = View.GONE
+            lockOverlay?.visibility = View.GONE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            playerView?.useController = true
+            setChromeVisible(true)
+            playerView?.showController()
+        }
+        updateCenterVisibility()
+    }
+
+    private fun showUnlockButtonTemporarily() {
+        unlockButton?.visibility = View.VISIBLE
+        chromeHandler.removeCallbacks(hideUnlockRunnable)
+        chromeHandler.postDelayed(hideUnlockRunnable, UNLOCK_BUTTON_MS)
+    }
+
+    private fun toggleVideoPlayPause() {
+        val ctrl = controller ?: return
+        if (runCatching { ctrl.isPlaying }.getOrDefault(false)) {
+            runCatching { ctrl.pause() }
+        } else {
+            if (runCatching { ctrl.playbackState }.getOrDefault(Player.STATE_IDLE) ==
+                Player.STATE_ENDED
+            ) {
+                runCatching { ctrl.seekTo(0L) }
+            }
+            runCatching { ctrl.play() }
+        }
+        updateCenterPlayPause()
+        // Restart the auto-hide timer from this interaction.
+        playerView?.showController()
+    }
+
+    private fun updateCenterPlayPause() {
+        val playing = runCatching { controller?.isPlaying }.getOrNull() == true
+        centerPlayPause?.setImageResource(
+            if (playing) R.drawable.ic_pause_filled else R.drawable.ic_play_filled
+        )
+        centerPlayPause?.contentDescription = getString(
+            if (playing) R.string.viewer_media_pause else R.string.viewer_media_play
+        )
+        updateCenterVisibility()
+    }
+
+    /** "1.0x"-style label: always at least one decimal, no trailing zeros beyond it. */
+    private fun formatSpeedLabel(speed: Float): String {
+        val trimmed = String.format(Locale.US, "%.2f", speed)
+            .trimEnd('0').trimEnd('.')
+        return if (trimmed.contains('.')) "${trimmed}×" else "$trimmed.0×"
+    }
+
+    private fun updateSpeedLabel() {
+        speedButton?.text = formatSpeedLabel(videoSpeed)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -285,7 +502,13 @@ class MediaViewerActivity : AppCompatActivity() {
         }
         titleView.text = item.name
         counterView.text = "${index + 1} / ${items.size}"
-        mediaNav?.update(index > 0, index < items.lastIndex)
+        setCenterEnabled(centerPrev, index > 0)
+        setCenterEnabled(centerNext, index < items.lastIndex)
+    }
+
+    private fun setCenterEnabled(button: ImageView?, enabled: Boolean) {
+        button?.isEnabled = enabled
+        button?.alpha = if (enabled) 1f else 0.35f
     }
 
     private fun connect() {
@@ -312,6 +535,12 @@ class MediaViewerActivity : AppCompatActivity() {
                 )
                 musicUi?.setSpeed(speed)
                 runCatching { ctrl.setPlaybackSpeed(speed) }
+            } else {
+                // The session player may keep a speed from an earlier video/audio;
+                // the button must show the value that is actually in effect.
+                videoSpeed = runCatching { ctrl.playbackParameters.speed }.getOrDefault(1.0f)
+                updateSpeedLabel()
+                updateCenterPlayPause()
             }
             ctrl.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
@@ -325,11 +554,20 @@ class MediaViewerActivity : AppCompatActivity() {
                     if (isAudio) {
                         syncTransportUi()
                         updateMusicProgress()
+                    } else {
+                        updateCenterPlayPause()
                     }
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (isAudio) syncTransportUi()
+                    if (isAudio) syncTransportUi() else updateCenterPlayPause()
+                }
+
+                override fun onPlaybackParametersChanged(params: PlaybackParameters) {
+                    if (!isAudio) {
+                        videoSpeed = params.speed
+                        updateSpeedLabel()
+                    }
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -386,7 +624,12 @@ class MediaViewerActivity : AppCompatActivity() {
             val startAt = if (saved > 3000L) saved else 0L
             ctrl.setMediaItem(media, startAt)
             ctrl.prepare()
-            if (isAudio) runCatching { ctrl.setPlaybackSpeed(speed) }
+            if (isAudio) {
+                runCatching { ctrl.setPlaybackSpeed(speed) }
+            } else {
+                runCatching { ctrl.setPlaybackSpeed(videoSpeed) }
+                updateCenterPlayPause()
+            }
             ctrl.playWhenReady = true
             resolvedIndex = target
             if (isAudio) {
@@ -423,17 +666,26 @@ class MediaViewerActivity : AppCompatActivity() {
         index = target
         updateTitle()
         playIndex(target)
+        playerView?.showController()
     }
 
     private fun showSpeedMenu() {
         val ctrl = controller ?: return
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-        val labels = speeds.map { if (it == 1.0f) "1.0× (기본)" else "${it}×" }.toTypedArray()
+        val labels = speeds.map {
+            if (it == 1.0f) "${formatSpeedLabel(it)} (기본)" else formatSpeedLabel(it)
+        }.toTypedArray()
+        val selected = speeds.indexOfFirst { kotlin.math.abs(it - videoSpeed) < 0.001f }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.viewer_media_speed)
-            .setItems(labels) { _, which ->
-                ctrl.setPlaybackSpeed(speeds[which])
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                dialog.dismiss()
+                videoSpeed = speeds[which]
+                ctrl.setPlaybackSpeed(videoSpeed)
+                updateSpeedLabel()
             }
+            .setNegativeButton(R.string.qr_scanner_close, null)
+            .setOnDismissListener { playerView?.showController() }
             .show()
     }
 
@@ -468,24 +720,27 @@ class MediaViewerActivity : AppCompatActivity() {
                 }
                 ctrl.trackSelectionParameters = params.build()
             }
+            .setOnDismissListener { playerView?.showController() }
             .show()
     }
 
     private fun showMoreMenu() {
-        WaveSheet.show(
+        // 화면비는 하단 바의 직접 버튼으로 옮겼다; 더보기에는 공유/열기만 남긴다.
+        val dialog = WaveSheet.show(
             activity = this,
             items = listOf(
-                ActionItem(getString(R.string.viewer_media_resize), R.drawable.ic_grid) { cycleResize() },
                 ActionItem(getString(R.string.viewer_share), R.drawable.ic_share) { shareCurrent() },
                 ActionItem(getString(R.string.viewer_open_with), R.drawable.ic_open_in_new) { openWithCurrent() },
             ),
             title = getString(R.string.viewer_more),
             darkMode = true,
         )
+        dialog?.setOnDismissListener { playerView?.showController() }
     }
 
     private fun cycleResize() {
         val pv = playerView ?: return
+        pv.showController()
         pv.resizeMode = when (pv.resizeMode) {
             androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT ->
                 androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -1184,5 +1439,7 @@ class MediaViewerActivity : AppCompatActivity() {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val MUSIC_TICK_MS = 200L
+        private const val CONTROLLER_TIMEOUT_MS = 3000
+        private const val UNLOCK_BUTTON_MS = 2500L
     }
 }

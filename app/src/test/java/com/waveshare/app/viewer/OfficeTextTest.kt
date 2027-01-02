@@ -112,6 +112,84 @@ class OfficeTextTest {
     }
 
     @Test
+    fun xlsxSharedStringExpansionStopsAtTextCharCap() {
+        // One long shared string referenced by many cells must not expand past the
+        // character budget while the sheet text is being built.
+        val shared = """<sst><si><t>${"가".repeat(1_000)}</t></si></sst>"""
+        val cells = (1..200).joinToString("") { i -> """<c r="A$i" t="s"><v>0</v></c>""" }
+        val sheet = "<worksheet><sheetData><row r=\"1\">$cells</row></sheetData></worksheet>"
+        val f = writeZip(
+            mapOf(
+                "xl/sharedStrings.xml" to shared,
+                "xl/worksheets/sheet1.xml" to sheet
+            )
+        )
+        val out = OfficeText.extract(
+            "a.xlsx",
+            f,
+            maxEntryBytes = 100_000,
+            maxTotalBytes = 1_000_000,
+            maxTextChars = 500
+        )
+        assertNotNull(out)
+        assertTrue(out!!.length <= 500 + SafeRead.TRUNCATION_NOTICE.length)
+        assertTrue(out.endsWith(SafeRead.TRUNCATION_NOTICE))
+        assertTrue(out.startsWith("가"))
+    }
+
+    @Test
+    fun xlsxSharedStringsAreCappedPerStringAndInTotal() {
+        val long = "가".repeat(OfficeText.MAX_CELL_CHARS + 5_000)
+        val shared = OfficeText.sharedStrings(
+            """<sst><si><t>$long</t></si><si><t>짧음</t></si></sst>"""
+        )
+        assertEquals(OfficeText.MAX_CELL_CHARS, shared[0].length)
+        assertEquals("짧음", shared[1])
+
+        // Cumulative cap through extract(): the second string is dropped, not kept whole.
+        val f = writeZip(
+            mapOf(
+                "xl/sharedStrings.xml" to
+                    """<sst><si><t>${"가".repeat(80)}</t></si><si><t>${"나".repeat(80)}</t></si></sst>""",
+                "xl/worksheets/sheet1.xml" to
+                    """<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>"""
+            )
+        )
+        val out = OfficeText.extract(
+            "a.xlsx",
+            f,
+            maxEntryBytes = 100_000,
+            maxTotalBytes = 1_000_000,
+            maxTextChars = 100
+        )
+        // 80 chars kept of the first string leaves room for only 20 of the second.
+        assertNotNull(out)
+        assertTrue(out!!.startsWith("나".repeat(20)))
+        assertTrue(!out.contains("나".repeat(21)))
+        assertTrue(out.endsWith(SafeRead.TRUNCATION_NOTICE))
+    }
+
+    @Test
+    fun xlsxInlineCellExpansionStopsAtTextCharCap() {
+        val rows = (1..100).joinToString("") { i ->
+            """<row r="$i"><c r="A$i" t="inlineStr"><is><t>${"다".repeat(100)}</t></is></c></row>"""
+        }
+        val f = writeZip(
+            mapOf("xl/worksheets/sheet1.xml" to "<worksheet><sheetData>$rows</sheetData></worksheet>")
+        )
+        val out = OfficeText.extract(
+            "a.xlsx",
+            f,
+            maxEntryBytes = 100_000,
+            maxTotalBytes = 1_000_000,
+            maxTextChars = 250
+        )
+        assertNotNull(out)
+        assertTrue(out!!.length <= 250 + SafeRead.TRUNCATION_NOTICE.length)
+        assertTrue(out.endsWith(SafeRead.TRUNCATION_NOTICE))
+    }
+
+    @Test
     fun xlsxExtractStopsAtTextCharCap() {
         val rows = (1..20).joinToString("") { i ->
             """<row r="$i"><c r="A$i" t="inlineStr"><is><t>행 $i 내용</t></is></c></row>"""

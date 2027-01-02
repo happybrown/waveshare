@@ -1,5 +1,7 @@
 package com.waveshare.app
 
+import com.waveshare.app.protocol.FrameCodec
+import com.waveshare.app.security.LanCrypto
 import com.waveshare.app.transfer.FileItemMeta
 import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
@@ -10,14 +12,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -884,6 +892,172 @@ class TransferLoopbackTest {
         assertTrue(recvOk)
         assertTrue(latch.await(5, TimeUnit.SECONDS))
         assertEquals("연아 태블릿", committedPeer.get())
+        tempDir.deleteRecursively()
+    }
+
+    private fun writeRawHello(out: DataOutputStream, hello: JSONObject) {
+        FrameCodec.writeFrame(
+            out, FrameCodec.TYPE_HELLO, 0L, hello.toString().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    @Test
+    fun senderCommitmentMismatchAbortsBeforePairPrompt() {
+        val tempDir = Files.createTempDirectory("waveshare-commit-").toFile()
+        val pairPrompted = AtomicReference(false)
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { pairPrompted.set(true); true }
+                )
+            }
+        }
+
+        Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 10_000
+            val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+            val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+            val committedKeys = LanCrypto.generateEcKeyPair()
+            val revealedKeys = LanCrypto.generateEcKeyPair() // not the committed key
+            val nonce = ByteArray(LanCrypto.NONCE_BYTES) { 7 }
+            writeRawHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
+                put(
+                    "commit",
+                    TransferProtocol.encodeB64(
+                        LanCrypto.commitment(LanCrypto.ROLE_SENDER, committedKeys.public.encoded, nonce)
+                    )
+                )
+                put("name", "Phone")
+            })
+            assertEquals(FrameCodec.TYPE_HELLO, FrameCodec.readFrame(input).type)
+            writeRawHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
+                put("pub", TransferProtocol.encodeB64(revealedKeys.public.encoded))
+                put("nonce", TransferProtocol.encodeB64(nonce))
+            })
+            // The receiver must abort without revealing its own key.
+            try {
+                FrameCodec.readFrame(input)
+                fail("receiver revealed its key despite commitment mismatch")
+            } catch (expected: Exception) {
+                // EOF / connection reset: handshake aborted.
+            }
+        }
+
+        try {
+            recvFuture.get(10, TimeUnit.SECONDS)
+            fail("expected handshake abort")
+        } catch (e: ExecutionException) {
+            assertTrue(e.cause is IllegalArgumentException)
+            assertTrue(e.cause!!.message!!.contains("commitment"))
+        }
+        assertFalse(pairPrompted.get())
+        exec.shutdownNow()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun receiverCommitmentMismatchAbortsSenderBeforeSas() {
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val fakeReceiver: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                ss.accept().use { socket ->
+                    socket.soTimeout = 10_000
+                    val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                    FrameCodec.readFrame(input) // sender commitment
+                    val committedKeys = LanCrypto.generateEcKeyPair()
+                    val revealedKeys = LanCrypto.generateEcKeyPair() // not the committed key
+                    val nonce = ByteArray(LanCrypto.NONCE_BYTES) { 9 }
+                    writeRawHello(out, JSONObject().apply {
+                        put("v", LanCrypto.HANDSHAKE_VERSION)
+                        put(
+                            "commit",
+                            TransferProtocol.encodeB64(
+                                LanCrypto.commitment(
+                                    LanCrypto.ROLE_RECEIVER, committedKeys.public.encoded, nonce
+                                )
+                            )
+                        )
+                        put("name", "Tab A6")
+                    })
+                    FrameCodec.readFrame(input) // sender reveal
+                    writeRawHello(out, JSONObject().apply {
+                        put("v", LanCrypto.HANDSHAKE_VERSION)
+                        put("pub", TransferProtocol.encodeB64(revealedKeys.public.encoded))
+                        put("nonce", TransferProtocol.encodeB64(nonce))
+                    })
+                    true
+                }
+            }
+        }
+
+        val sasReady = AtomicReference("")
+        val meta = FileItemMeta(name = "a.txt", size = 1, sha256 = "0".repeat(64))
+        try {
+            TransferProtocol.sendFiles(
+                host = "127.0.0.1",
+                port = port,
+                senderName = "Phone",
+                files = listOf(meta to { ByteArrayInputStream(byteArrayOf(1)) }),
+                onSasReady = { sas -> sasReady.set(sas) }
+            )
+            fail("expected handshake abort")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("commitment"))
+        }
+        assertEquals("", sasReady.get())
+        assertTrue(fakeReceiver.get(10, TimeUnit.SECONDS))
+        exec.shutdownNow()
+    }
+
+    @Test
+    fun legacyV2HelloRejected() {
+        // Handshake v2 sent pub+salt with no version/commitment; it must not be
+        // accepted as a downgrade.
+        val tempDir = Files.createTempDirectory("waveshare-v2hello-").toFile()
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = "Tab A6",
+                    stagingDir = tempDir,
+                    onPairRequest = { true }
+                )
+            }
+        }
+
+        Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 10_000
+            val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+            val keys = LanCrypto.generateEcKeyPair()
+            writeRawHello(out, JSONObject().apply {
+                put("pub", TransferProtocol.encodeB64(keys.public.encoded))
+                put("salt", TransferProtocol.encodeB64(ByteArray(16) { 3 }))
+                put("name", "Phone")
+            })
+        }
+
+        try {
+            recvFuture.get(10, TimeUnit.SECONDS)
+            fail("expected handshake abort")
+        } catch (e: ExecutionException) {
+            assertTrue(e.cause is IllegalArgumentException)
+            assertTrue(e.cause!!.message!!.contains("handshake version"))
+        }
+        exec.shutdownNow()
         tempDir.deleteRecursively()
     }
 }

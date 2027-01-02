@@ -287,6 +287,7 @@
     <string name="viewer_saved">저장했어요</string>
     <string name="viewer_save_failed">저장하지 못했어요</string>
     <string name="viewer_edit_failed">편집하지 못했어요</string>
+    <string name="viewer_edit_preparing">편집본을 준비하고 있어요</string>
     <string name="viewer_slideshow_start">슬라이드쇼 시작</string>
     <string name="viewer_slideshow_stop">슬라이드쇼 멈춤</string>
     <string name="viewer_slideshow_started">슬라이드쇼를 시작했어요</string>
@@ -404,6 +405,11 @@
     <string name="viewer_media_resize_zoom">꽉 차게 (자르기)</string>
     <string name="viewer_media_resize_fill">늘이기</string>
     <string name="viewer_media_error">재생기를 열지 못했어요</string>
+    <string name="viewer_media_play">재생</string>
+    <string name="viewer_media_pause">일시정지</string>
+    <string name="viewer_media_lock">화면 잠금</string>
+    <string name="viewer_media_unlock">잠금 해제</string>
+    <string name="viewer_media_locked">화면을 잠갔어요. 잠금 아이콘을 눌러 해제하세요</string>
 
     <!-- Music (audio-only) player: v0.28.0 turntable UI -->
     <string name="viewer_music_now_playing">재생 중</string>

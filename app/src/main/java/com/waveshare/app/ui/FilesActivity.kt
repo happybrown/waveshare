@@ -67,6 +67,7 @@ import com.waveshare.app.util.FilesBackPolicy
 import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.FileScanRules
+import com.waveshare.app.util.LocalCopyGuard
 import com.waveshare.app.util.LocalFileItem
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.SafUriRules
@@ -2277,10 +2278,10 @@ class FilesActivity : AppCompatActivity() {
                 toast(getString(R.string.files_failed, ""))
                 return
             }
+            // Canonical paths, so a symlinked destination cannot sneak a folder into itself.
             val intoItself = sources.any { entry ->
                 val src = fileOf(entry) ?: return@any false
-                fsDest.absolutePath == src.absolutePath ||
-                    fsDest.absolutePath.startsWith(src.absolutePath + File.separator)
+                entry.isDirectory && LocalCopyGuard.isSameOrInside(src, fsDest)
             }
             if (intoItself) {
                 toast(getString(R.string.files_failed, "폴더를 자기 안에 붙여넣을 수 없어요"))
@@ -2333,10 +2334,24 @@ class FilesActivity : AppCompatActivity() {
                 val existing = runCatching { destDir.list()?.toList() }.getOrNull().orEmpty()
                 val name = resolveConflictName(existing, entry.name, policy) ?: return@runCatching false
                 val target = File(destDir, name)
-                if (policy == ConflictPolicy.OVERWRITE) target.deleteRecursively()
                 val srcLocal = fileOf(entry)
+                // Refuse BEFORE any overwrite delete when source and target overlap by
+                // canonical path: same folder (target == source), target inside the source,
+                // or source inside the target. Deleting first and comparing afterwards is
+                // exactly how a same-folder overwrite paste used to eat the original.
+                // SAF sources get the same check where their document id maps to a local path.
+                val sourceFile = srcLocal ?: safLocalFileOf(entry.uri)
+                if (sourceFile != null && LocalCopyGuard.overlaps(sourceFile, target)) {
+                    return@runCatching false
+                }
+                if (policy == ConflictPolicy.OVERWRITE && target.exists() &&
+                    !target.deleteRecursively()
+                ) {
+                    return@runCatching false
+                }
                 if (srcLocal != null) {
-                    if (srcLocal.absolutePath == target.absolutePath) return@runCatching false
+                    // copyLocalToFile only reports success for a verified copy, so the cut
+                    // source is deleted only once the copy is known complete.
                     val done = copyLocalToFile(srcLocal, target)
                     if (done && cut) runCatching { srcLocal.deleteRecursively() }
                     done
@@ -2509,17 +2524,108 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    private fun copyLocalToFile(source: File, target: File): Boolean {
-        return if (source.isDirectory) {
-            target.mkdirs()
-            source.listFiles()?.all { child -> copyLocalToFile(child, File(target, child.name)) } ?: true
-        } else {
-            runCatching {
-                source.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-                true
-            }.getOrDefault(false)
+    /**
+     * Verified local copy (see [LocalCopyGuard.copyLocal]): an unreadable folder, a failed
+     * mkdirs, or a copied tree whose file count / bytes differ from the source all fail.
+     * Every caller that deletes the original afterwards (cut-paste, trash, restore) gates
+     * that deletion on this returning true.
+     */
+    private fun copyLocalToFile(source: File, target: File): Boolean =
+        LocalCopyGuard.copyLocal(source, target)
+
+    /** Local path behind a SAF document URI where knowable (ExternalStorageProvider ids). */
+    private fun safLocalFileOf(uri: Uri): File? = LocalCopyGuard.safDocumentIdToLocalFile(
+        SafUriRules.documentIdOf(uri.toString()),
+        Environment.getExternalStorageDirectory()
+    )
+
+    /**
+     * True when pasting [sourceUri] onto the SAF child [name] of [destDir] would overlap the
+     * source itself (same document, target inside source, or source inside target). Compared
+     * by document id within one authority, and by mapped local path where both sides map.
+     * Checked before any overwrite delete.
+     */
+    private fun safTargetOverlapsSource(sourceUri: Uri, destDir: DocumentFile, name: String): Boolean {
+        val targetId = LocalCopyGuard.safTargetDocumentId(
+            SafUriRules.documentIdOf(destDir.uri.toString()), name
+        )
+        if (sourceUri.authority == destDir.uri.authority &&
+            LocalCopyGuard.documentIdsOverlap(
+                SafUriRules.documentIdOf(sourceUri.toString()), targetId
+            )
+        ) {
+            return true
         }
+        val sourceFile = safLocalFileOf(sourceUri) ?: return false
+        val targetFile = LocalCopyGuard.safDocumentIdToLocalFile(
+            targetId, Environment.getExternalStorageDirectory()
+        ) ?: return false
+        return LocalCopyGuard.overlaps(sourceFile, targetFile)
     }
+
+    /** Same overlap check for a local [source] pasted onto the SAF child [name] of [destDir]. */
+    private fun safTargetOverlapsLocal(source: File, destDir: DocumentFile, name: String): Boolean {
+        val targetId = LocalCopyGuard.safTargetDocumentId(
+            SafUriRules.documentIdOf(destDir.uri.toString()), name
+        )
+        val targetFile = LocalCopyGuard.safDocumentIdToLocalFile(
+            targetId, Environment.getExternalStorageDirectory()
+        ) ?: return false
+        return LocalCopyGuard.overlaps(source, targetFile)
+    }
+
+    /**
+     * Structure/count check between a SAF document tree and a local tree. File lengths must
+     * match whenever the provider reports one (> 0); a reported 0 is treated as "unknown"
+     * (the write-side byte count is verified separately during the copy).
+     */
+    private fun verifyDocLocalMatch(doc: DocumentFile, local: File): Boolean = runCatching {
+        if (!local.exists() || doc.isDirectory != local.isDirectory) return@runCatching false
+        if (!doc.isDirectory) {
+            val docLength = doc.length()
+            return@runCatching docLength <= 0L || docLength == local.length()
+        }
+        val docChildren = doc.listFiles()
+        val localChildren = local.listFiles() ?: return@runCatching false
+        if (docChildren.size != localChildren.size) return@runCatching false
+        // Match children one-to-one, preferring the same name. A provider may rename what
+        // it creates (e.g. appending an extension for the MIME type), so a renamed child
+        // still counts when its structure/length match an unmatched counterpart.
+        val used = BooleanArray(localChildren.size)
+        docChildren.all { child ->
+            val candidates = localChildren.indices
+                .filter { !used[it] }
+                .sortedBy { if (localChildren[it].name == child.name) 0 else 1 }
+            val match = candidates.firstOrNull { verifyDocLocalMatch(child, localChildren[it]) }
+            if (match == null) false else { used[match] = true; true }
+        }
+    }.getOrDefault(false)
+
+    /** Structure/count check between two SAF document trees (lengths compared when reported). */
+    private fun verifyDocDocMatch(source: DocumentFile, target: DocumentFile): Boolean =
+        runCatching {
+            if (source.isDirectory != target.isDirectory) return@runCatching false
+            if (!source.isDirectory) {
+                val sourceLength = source.length()
+                val targetLength = target.length()
+                return@runCatching sourceLength <= 0L || targetLength <= 0L ||
+                    sourceLength == targetLength
+            }
+            val sourceChildren = source.listFiles()
+            val targetChildren = target.listFiles()
+            if (sourceChildren.size != targetChildren.size) return@runCatching false
+            // One-to-one matching, same name preferred (see verifyDocLocalMatch).
+            val used = BooleanArray(targetChildren.size)
+            sourceChildren.all { child ->
+                val candidates = targetChildren.indices
+                    .filter { !used[it] }
+                    .sortedBy { if (targetChildren[it].name == child.name) 0 else 1 }
+                val match = candidates.firstOrNull {
+                    verifyDocDocMatch(child, targetChildren[it])
+                }
+                if (match == null) false else { used[match] = true; true }
+            }
+        }.getOrDefault(false)
 
     /** Copies a raw filesystem file/folder into a SAF [destDir] (clipboard paste target). */
     private fun copyLocalInto(
@@ -2527,27 +2633,42 @@ class FilesActivity : AppCompatActivity() {
         destDir: DocumentFile,
         displayName: String,
         policy: ConflictPolicy
+    ): Boolean = copyLocalInto(src, destDir, displayName, policy, verify = true)
+
+    private fun copyLocalInto(
+        src: File,
+        destDir: DocumentFile,
+        displayName: String,
+        policy: ConflictPolicy,
+        verify: Boolean
     ): Boolean {
         val name = resolveConflictName(existingNames(destDir), displayName, policy) ?: return false
+        // Never let an overwrite delete (or a copy write into) the source itself.
+        if (safTargetOverlapsLocal(src, destDir, name)) return false
         if (policy == ConflictPolicy.OVERWRITE) {
-            destDir.findFile(name)?.let { deleteRecursive(it) }
+            destDir.findFile(name)?.let { if (!deleteRecursive(it)) return false }
         }
+        if (!src.exists()) return false
         return if (src.isDirectory) {
             // Snapshot the children BEFORE creating the destination folder: if the destination
             // ends up inside the source (folder pasted into itself/descendant), listing after
             // the create would keep discovering the folder we just made and recurse forever.
-            val children = src.listFiles()
+            // A null listing is a failure, not an empty folder.
+            val children = src.listFiles() ?: return false
             val newDir = destDir.createDirectory(name) ?: return false
-            children?.all { child -> copyLocalInto(child, newDir, child.name, policy) } ?: true
+            children.all { child ->
+                copyLocalInto(child, newDir, child.name, policy, verify = false)
+            } && (!verify || verifyDocLocalMatch(newDir, src))
         } else {
             val newFile = destDir.createFile(
                 mimeFromName(src.name) ?: "application/octet-stream", name
             ) ?: return false
             val output = contentResolver.openOutputStream(newFile.uri) ?: return false
-            runCatching {
+            val expectedBytes = src.length()
+            val copiedBytes = runCatching {
                 src.inputStream().use { input -> output.use { out -> input.copyTo(out) } }
-                true
-            }.getOrDefault(false)
+            }.getOrNull() ?: return false
+            copiedBytes == expectedBytes && (!verify || verifyDocLocalMatch(newFile, src))
         }
     }
 
@@ -3445,6 +3566,33 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Persists trash metadata synchronously. Unlike the fire-and-forget `apply()` used for
+     * favorites/recent, a trash entry must be durable before the original is deleted —
+     * otherwise process death in between leaves the data orphaned in the trash folder with
+     * nothing in the UI pointing at it.
+     */
+    private fun saveTrashList(array: JSONArray): Boolean =
+        prefs().edit().putString(KEY_TRASH, array.toString()).commit()
+
+    /** Appends one trash metadata entry and commits it; false when it could not be saved. */
+    private fun appendTrashMeta(meta: JSONObject): Boolean = synchronized(TRASH_META_LOCK) {
+        val array = jsonList(KEY_TRASH)
+        array.put(meta)
+        saveTrashList(array)
+    }
+
+    /** Removes one trash metadata entry and commits; used to roll back a failed trash move. */
+    private fun removeTrashMeta(id: String): Boolean = synchronized(TRASH_META_LOCK) {
+        val array = jsonList(KEY_TRASH)
+        val next = JSONArray()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            if (obj.optString("id") != id) next.put(obj)
+        }
+        saveTrashList(next)
+    }
+
     private fun moveToTrash(docs: List<Entry>) {
         val failedReasons = mutableListOf<String>()
         val failedEntries = mutableListOf<Entry>()
@@ -3460,9 +3608,13 @@ class FilesActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 var count = 0
-                val array = jsonList(KEY_TRASH)
                 for (entry in docs) {
-                    val id = "${System.currentTimeMillis()}-${entry.uri.hashCode()}"
+                    // UUID id, regenerated while a trash folder or metadata entry already
+                    // claims it, so a new item can never overwrite a previous one's data.
+                    val knownIds = trashEntries().mapNotNull { it.trashId }.toSet()
+                    val id = LocalCopyGuard.newUniqueId { candidate ->
+                        candidate in knownIds || File(trashDir(), candidate).exists()
+                    }
                     val target = File(trashDir(), id)
                     var copyError: String? = null
                     val copied = runCatching {
@@ -3499,26 +3651,40 @@ class FilesActivity : AppCompatActivity() {
                         failedReasons += "${entry.name}: ${copyError ?: "원인 미상"}"
                         continue
                     }
+                    // Per item, in this order: verified copy -> metadata committed -> only
+                    // then delete the original. A crash after the metadata save leaves both
+                    // copies (recoverable duplicate); the old order (delete everything, save
+                    // metadata once at the end, via async apply()) could orphan the only
+                    // remaining copy in the trash folder with no entry pointing at it.
+                    val metaSaved = appendTrashMeta(
+                        JSONObject()
+                            .put("id", id)
+                            .put("name", entry.name)
+                            .put("dir", entry.isDirectory)
+                            .put("size", entry.size)
+                            .put("mime", entry.mime ?: JSONObject.NULL)
+                            .put("origPath", entry.path.ifEmpty { entry.uri.toString() })
+                            .put("deletedAt", System.currentTimeMillis())
+                    )
+                    if (!metaSaved) {
+                        removeTrashMeta(id)
+                        target.deleteRecursively()
+                        failedEntries += entry
+                        failedReasons += "${entry.name}: 휴지통 정보를 저장하지 못했어요"
+                        continue
+                    }
                     val deleteErr = deleteEntryWithReason(entry)
                     if (deleteErr == null) {
-                        array.put(
-                            JSONObject()
-                                .put("id", id)
-                                .put("name", entry.name)
-                                .put("dir", entry.isDirectory)
-                                .put("size", entry.size)
-                                .put("mime", entry.mime ?: JSONObject.NULL)
-                                .put("origPath", entry.path.ifEmpty { entry.uri.toString() })
-                                .put("deletedAt", System.currentTimeMillis())
-                        )
                         count++
                     } else {
+                        // Original is still there: roll the trash entry back so the same
+                        // file is not listed in both places.
+                        removeTrashMeta(id)
                         target.deleteRecursively()
                         failedEntries += entry
                         failedReasons += "${entry.name}: $deleteErr"
                     }
                 }
-                saveJsonList(KEY_TRASH, array)
                 count
             }
             dialog.dismiss()
@@ -3593,17 +3759,56 @@ class FilesActivity : AppCompatActivity() {
         selected.clear()
     }
 
-    private fun copyDocToFile(doc: DocumentFile, target: File): Boolean {
-        return if (doc.isDirectory) {
-            target.mkdirs()
-            doc.listFiles().all { child ->
-                copyDocToFile(child, File(target, child.name ?: "file"))
-            }
-        } else {
-            val input = contentResolver.openInputStream(doc.uri) ?: return false
-            input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
-            true
+    /**
+     * SAF document -> local file copy. Returns true only for a verified copy (structure and
+     * counts match, written bytes match the reported length), so cut-paste and trash moves
+     * delete the original only once the copy is known complete.
+     */
+    private fun copyDocToFile(doc: DocumentFile, target: File): Boolean =
+        copyDocToFile(doc, target, verify = true)
+
+    private fun copyDocToFile(doc: DocumentFile, target: File, verify: Boolean): Boolean {
+        if (verify) {
+            val sourceFile = safLocalFileOf(doc.uri)
+            if (sourceFile != null && LocalCopyGuard.overlaps(sourceFile, target)) return false
         }
+        return runCatching {
+            if (doc.isDirectory) {
+                val children = doc.listFiles()
+                if (!target.isDirectory && !(target.mkdirs() && target.isDirectory)) {
+                    return@runCatching false
+                }
+                children.all { child ->
+                    val childName = child.name
+                    // A missing or path-like name cannot be copied faithfully (and must
+                    // never escape the target folder); fail instead of inventing a name
+                    // that could collide with a sibling.
+                    if (childName.isNullOrEmpty() || childName.contains('/') ||
+                        childName == "." || childName == ".."
+                    ) {
+                        false
+                    } else {
+                        copyDocToFile(child, File(target, childName), verify = false)
+                    }
+                } && (!verify || verifyDocLocalMatch(doc, target))
+            } else {
+                target.parentFile?.let { parent ->
+                    if (!parent.isDirectory && !(parent.mkdirs() && parent.isDirectory)) {
+                        return@runCatching false
+                    }
+                }
+                if (target.isDirectory) return@runCatching false
+                val input = contentResolver.openInputStream(doc.uri)
+                    ?: return@runCatching false
+                val expectedBytes = doc.length()
+                val copiedBytes = input.use { i ->
+                    target.outputStream().use { o -> i.copyTo(o) }
+                }
+                (expectedBytes <= 0L || copiedBytes == expectedBytes) &&
+                    target.length() == copiedBytes &&
+                    (!verify || verifyDocLocalMatch(doc, target))
+            }
+        }.getOrDefault(false)
     }
 
     private fun restoreFromTrash(docs: List<Entry>) {
@@ -3653,21 +3858,36 @@ class FilesActivity : AppCompatActivity() {
         name: String,
         mime: String?,
         destDir: DocumentFile
+    ): Boolean = copyFileInto(source, name, mime, destDir, verify = true)
+
+    private fun copyFileInto(
+        source: File,
+        name: String,
+        mime: String?,
+        destDir: DocumentFile,
+        verify: Boolean
     ): Boolean {
         val unique = FileNames.uniqueName(existingNames(destDir), name)
+        // Restoring a folder into itself (or onto itself) must not recurse or overwrite.
+        if (safTargetOverlapsLocal(source, destDir, unique)) return false
+        if (!source.exists()) return false
         return if (source.isDirectory) {
             // Snapshot before creating the destination (same self-recursion guard as copyInto).
-            val children = source.listFiles()
+            // A null listing is a failure: the trash copy is kept unless the restore verified.
+            val children = source.listFiles() ?: return false
             val newDir = destDir.createDirectory(unique) ?: return false
-            children?.all { child ->
-                copyFileInto(child, child.name, null, newDir)
-            } ?: true
+            children.all { child ->
+                copyFileInto(child, child.name, null, newDir, verify = false)
+            } && (!verify || verifyDocLocalMatch(newDir, source))
         } else {
             val newFile = destDir.createFile(mime ?: "application/octet-stream", unique)
                 ?: return false
             val output = contentResolver.openOutputStream(newFile.uri) ?: return false
-            source.inputStream().use { i -> output.use { o -> i.copyTo(o) } }
-            true
+            val expectedBytes = source.length()
+            val copiedBytes = runCatching {
+                source.inputStream().use { i -> output.use { o -> i.copyTo(o) } }
+            }.getOrNull() ?: return false
+            copiedBytes == expectedBytes && (!verify || verifyDocLocalMatch(newFile, source))
         }
     }
 
@@ -3678,14 +3898,9 @@ class FilesActivity : AppCompatActivity() {
         // stays, so the file is still listed (and reachable) in the trash instead of becoming
         // an orphan in the trash folder that nothing in the UI points to.
         if (!removed) return false
-        val array = jsonList(KEY_TRASH)
-        val next = JSONArray()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            if (obj.optString("id") != id) next.put(obj)
-        }
-        saveJsonList(KEY_TRASH, next)
-        return true
+        // Commit (not async apply) so the entry does not reappear after process death
+        // pointing at data that is already gone.
+        return removeTrashMeta(id)
     }
 
     private fun confirmEmptyTrash() {
@@ -3716,29 +3931,49 @@ class FilesActivity : AppCompatActivity() {
         src: DocumentFile,
         destDir: DocumentFile,
         policy: ConflictPolicy
+    ): Boolean = copyInto(src, destDir, policy, verify = true)
+
+    private fun copyInto(
+        src: DocumentFile,
+        destDir: DocumentFile,
+        policy: ConflictPolicy,
+        verify: Boolean
     ): Boolean {
-        val desired = src.name ?: "file"
+        val desired = src.name ?: return false
         val name = resolveConflictName(existingNames(destDir), desired, policy)
             ?: return false // SKIP
+        // Refuse before any overwrite delete when the resolved target is the source itself,
+        // inside the source, or contains the source (same-folder overwrite included). The
+        // old uri-inequality check only spared the exact same document, not an ancestor
+        // folder whose recursive delete would take the source with it.
+        if (safTargetOverlapsSource(src.uri, destDir, name)) return false
         if (policy == ConflictPolicy.OVERWRITE) {
-            // Never delete the source itself when source and destination collide by name.
-            destDir.findFile(name)?.takeIf { it.uri != src.uri }?.let { deleteRecursive(it) }
+            destDir.findFile(name)?.let { existing ->
+                if (existing.uri == src.uri || !deleteRecursive(existing)) return false
+            }
         }
-        return if (src.isDirectory) {
-            // Snapshot with a tree-backed DocumentFile: listing after createDirectory() would
-            // list the newly created folder when the source is (or contains) the destination,
-            // recursing without bound. The snapshot is taken before the destination exists.
-            val children = src.listFiles()
-            val newDir = destDir.createDirectory(name) ?: return false
-            children.all { copyInto(it, newDir, policy) }
-        } else {
-            val newFile = destDir.createFile(src.type ?: "application/octet-stream", name)
-                ?: return false
-            val input = contentResolver.openInputStream(src.uri) ?: return false
-            val output = contentResolver.openOutputStream(newFile.uri) ?: return false
-            input.use { i -> output.use { o -> i.copyTo(o) } }
-            true
-        }
+        return runCatching {
+            if (src.isDirectory) {
+                // Snapshot with a tree-backed DocumentFile: listing after createDirectory()
+                // would list the newly created folder when the source is (or contains) the
+                // destination, recursing without bound. Taken before the destination exists.
+                val children = src.listFiles()
+                val newDir = destDir.createDirectory(name) ?: return@runCatching false
+                children.all { copyInto(it, newDir, policy, verify = false) } &&
+                    (!verify || verifyDocDocMatch(src, newDir))
+            } else {
+                val newFile = destDir.createFile(src.type ?: "application/octet-stream", name)
+                    ?: return@runCatching false
+                val input = contentResolver.openInputStream(src.uri)
+                    ?: return@runCatching false
+                val output = contentResolver.openOutputStream(newFile.uri)
+                    ?: return@runCatching false
+                val expectedBytes = src.length()
+                val copiedBytes = input.use { i -> output.use { o -> i.copyTo(o) } }
+                (expectedBytes <= 0L || copiedBytes == expectedBytes) &&
+                    (!verify || verifyDocDocMatch(src, newFile))
+            }
+        }.getOrDefault(false)
     }
 
     private fun deleteRecursive(doc: DocumentFile): Boolean {
@@ -3806,6 +4041,9 @@ class FilesActivity : AppCompatActivity() {
         private const val KEY_FAVORITES = "files_favorites"
         private const val KEY_RECENT = "files_recent"
         private const val KEY_TRASH = "files_trash"
+
+        /** Serializes trash metadata read-modify-write (trash move vs expiry purge). */
+        private val TRASH_META_LOCK = Any()
         private const val STATE_STACK = "state_stack"
         private const val STATE_SELECTED = "state_selected"
         private const val STATE_QUERY = "state_query"
