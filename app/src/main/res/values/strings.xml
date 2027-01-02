@@ -41,6 +41,9 @@
     <string name="main_storage_free_format">%1$s 중 %2$s 남음</string>
     <string name="main_storage_free_placeholder">전체 중 남은 공간</string>
     <string name="main_storage_percent">%1$d%% 사용</string>
+    <string name="main_internal_storage_title">내부 저장소</string>
+    <string name="main_internal_storage_sub">다운로드 상위 폴더부터 탐색 · %1$s 여유</string>
+    <string name="main_internal_storage_cd">내부 저장소 열기</string>
     <string name="main_category_count">%1$d개</string>
     <string name="main_category_count_none">—</string>
     <string name="peer_available">지금 연결 가능</string>
@@ -153,6 +156,7 @@
     <string name="files_cat_audio">오디오</string>
     <string name="files_cat_document">문서</string>
     <string name="files_cat_download">다운로드</string>
+    <string name="files_cat_internal">내부 저장소</string>
     <string name="files_favorites">즐겨찾기</string>
     <string name="files_trash">휴지통</string>
     <string name="files_view_grid">그리드 보기</string>
@@ -221,6 +225,11 @@
     <string name="files_menu_title">무엇을 할까요?</string>
     <string name="files_menu_pick_folder">폴더 직접 열기</string>
     <string name="files_breadcrumb_home">내 저장소</string>
+    <string name="files_dir_permission_needed">저장소 접근 권한이 필요해요.\n권한을 허용하면 내부 저장소의 폴더를 볼 수 있어요.</string>
+    <string name="files_dir_restricted">이 폴더는 시스템이 접근을 제한하고 있어요.\nAndroid/data·Android/obb 폴더는 Android 11 이상에서 열 수 없어요.</string>
+    <string name="files_dir_missing">폴더를 찾을 수 없어요.\n삭제되었거나 다른 위치로 옮겨진 폴더예요.</string>
+    <string name="files_dir_unavailable">저장소를 사용할 수 없어요.\n저장소가 연결되어 있는지 확인해 주세요.</string>
+    <string name="files_dir_unreadable">이 폴더를 열 수 없어요.\n권한과 저장소 상태를 확인한 뒤 다시 시도해 주세요.</string>
     <string name="files_breadcrumb_sep">›</string>
 
     <!-- Wave 3 · 홈 인사이트 -->

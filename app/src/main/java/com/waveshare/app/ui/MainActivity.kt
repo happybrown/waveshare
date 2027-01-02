@@ -74,6 +74,7 @@ import com.waveshare.app.util.AppPreferences
 import com.waveshare.app.util.DeviceTier
 import com.waveshare.app.util.FileMetadataFormat
 import com.waveshare.app.util.FileNames
+import com.waveshare.app.util.InternalStorage
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.NetworkUtils
 import com.waveshare.app.util.StorageBreakdown
@@ -241,6 +242,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.btnRecentAll.setOnClickListener { openFilesCategory("recent") }
+        binding.rowInternalStorage.setOnClickListener {
+            openFilesCategory(InternalStorage.CATEGORY)
+        }
 
         // File manager first: quick access + category grid open FilesActivity directly.
         binding.btnFiles.setOnClickListener {
@@ -348,6 +352,10 @@ class MainActivity : AppCompatActivity() {
             binding.txtStorageFree.text = getString(
                 R.string.main_storage_free_format,
                 FileNames.formatSize(total),
+                FileNames.formatSize(available)
+            )
+            binding.txtInternalStorageSub.text = getString(
+                R.string.main_internal_storage_sub,
                 FileNames.formatSize(available)
             )
             binding.txtStoragePercent.text = getString(R.string.main_storage_percent, pct)

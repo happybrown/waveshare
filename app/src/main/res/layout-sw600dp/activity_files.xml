@@ -193,6 +193,15 @@
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCatInternal"
+                style="@style/Widget.WaveShare.Chip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:text="@string/files_cat_internal"
+                app:icon="@drawable/ic_folder_open" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnCatRecent"
                 style="@style/Widget.WaveShare.Chip"
                 android:layout_width="wrap_content"

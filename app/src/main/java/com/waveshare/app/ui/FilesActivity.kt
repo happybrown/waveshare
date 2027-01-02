@@ -60,6 +60,7 @@ import com.waveshare.app.util.CompressLevel
 import com.waveshare.app.viewer.ViewerLauncher
 import com.waveshare.app.util.TarReader
 import com.waveshare.app.util.ConflictPolicy
+import com.waveshare.app.util.DirListingProblem
 import com.waveshare.app.util.FileEntryInfo
 import com.waveshare.app.util.FilesBackAction
 import com.waveshare.app.util.FilesBackLocation
@@ -69,6 +70,7 @@ import com.waveshare.app.util.FileNames
 import com.waveshare.app.util.FileScanRules
 import com.waveshare.app.util.LocalCopyGuard
 import com.waveshare.app.util.LocalFileItem
+import com.waveshare.app.util.InternalStorage
 import com.waveshare.app.util.LocalFiles
 import com.waveshare.app.util.SafUriRules
 import com.waveshare.app.util.ZipEncoding
@@ -170,6 +172,8 @@ class FilesActivity : AppCompatActivity() {
     private val fsStack = ArrayDeque<File>()
     private var allFilesAccess = false
     private var lastResumeAccess = false
+    /** Why the current raw-filesystem folder could not be listed (shown instead of "empty"). */
+    private var listProblem = DirListingProblem.NONE
 
     private val thumbCache = LruCache<String, Bitmap>(64)
 
@@ -343,6 +347,7 @@ class FilesActivity : AppCompatActivity() {
         binding.btnCatAudio.setOnClickListener { openCategory("audio") }
         binding.btnCatDocument.setOnClickListener { openCategory("document") }
         binding.btnCatDownload.setOnClickListener { openCategory("download") }
+        binding.btnCatInternal.setOnClickListener { openCategory(InternalStorage.CATEGORY) }
         binding.btnFavorites.setOnClickListener { mode = Mode.FAVORITES; selected.clear(); refresh() }
         binding.btnTrash.setOnClickListener { mode = Mode.TRASH; selected.clear(); refresh() }
         binding.btnSelectAllToggle.setOnClickListener { toggleSelectAll() }
@@ -499,6 +504,9 @@ class FilesActivity : AppCompatActivity() {
             allFilesAccess = access
             if (access && mode == Mode.CATEGORY && category == "download" && fsStack.isEmpty()) {
                 fsStack.addLast(LocalFiles.downloadDirectory())
+            }
+            if (access && mode == Mode.CATEGORY && category == InternalStorage.CATEGORY && fsStack.isEmpty()) {
+                fsStack.addLast(LocalFiles.externalRoot())
             }
             dirty = true
         }
@@ -677,6 +685,20 @@ class FilesActivity : AppCompatActivity() {
         if (allFilesAccess && cat == "download") {
             fsStack.addLast(LocalFiles.downloadDirectory())
         }
+        if (cat == InternalStorage.CATEGORY) {
+            // 내부 저장소: start at the shared-storage root (the parent of Download).
+            if (allFilesAccess) fsStack.addLast(LocalFiles.externalRoot())
+            if (Build.VERSION.SDK_INT in Build.VERSION_CODES.M until Build.VERSION_CODES.R) {
+                // API 23~29 runtime prompt. API 22 grants storage at install time, and
+                // API 30+ uses the "모든 파일 접근" banner instead (shown by renderAccessBanner).
+                val needed = legacyStoragePermissions().filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+            }
+            refresh()
+            return
+        }
         // On Android 11+ READ_MEDIA_* never reveals non-media documents, so Download /
         // Documents / recent rely on "all files access" (the inline banner) instead of
         // prompting for media permissions that would not help.
@@ -690,6 +712,12 @@ class FilesActivity : AppCompatActivity() {
         }
         refresh()
     }
+
+    /** READ/WRITE_EXTERNAL_STORAGE runtime permissions for API 23~29 (manifest caps both). */
+    private fun legacyStoragePermissions(): List<String> = listOf(
+        Manifest.permission.READ_EXTERNAL_STORAGE,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE
+    )
 
     private fun mediaPermissions(cat: String): List<String> = when {
         Build.VERSION.SDK_INT >= 33 -> when (cat) {
@@ -714,6 +742,13 @@ class FilesActivity : AppCompatActivity() {
         binding.panelHome.visibility =
             if (mode == Mode.HOME && selected.isEmpty()) View.VISIBLE else View.GONE
         if (mode == Mode.HOME) renderStorage()
+        // 내부 저장소 keeps its root folder at the bottom of the stack, even when the
+        // root was reached right after a permission grant or a rotation restore.
+        if (mode == Mode.CATEGORY && category == InternalStorage.CATEGORY &&
+            allFilesAccess && fsStack.isEmpty()
+        ) {
+            fsStack.addLast(LocalFiles.externalRoot())
+        }
         renderAccessBanner()
         binding.progressFiles.visibility = View.VISIBLE
         val currentMode = mode
@@ -729,9 +764,11 @@ class FilesActivity : AppCompatActivity() {
                 toast(getString(R.string.files_root_lost))
                 entries = emptyList()
                 listCapAt = 0
+                listProblem = DirListingProblem.NONE
             } else {
                 entries = loaded.entries
                 listCapAt = loaded.cappedAt
+                listProblem = loaded.problem
             }
             binding.txtFilesPath.text = titleForMode()
             renderBreadcrumbs()
@@ -747,7 +784,8 @@ class FilesActivity : AppCompatActivity() {
             (when (mode) {
                 Mode.HOME -> true
                 Mode.CATEGORY ->
-                    category == "document" || category == "download" || category == "recent"
+                    category == "document" || category == "download" ||
+                        category == "recent" || category == InternalStorage.CATEGORY
                 else -> false
             })
         binding.cardAllFilesAccess.visibility = if (show) View.VISIBLE else View.GONE
@@ -760,6 +798,7 @@ class FilesActivity : AppCompatActivity() {
             "audio" -> R.string.files_cat_audio
             "document" -> R.string.files_cat_document
             "download" -> R.string.files_cat_download
+            InternalStorage.CATEGORY -> R.string.files_cat_internal
             else -> R.string.files_cat_recent
         }
     )
@@ -771,7 +810,8 @@ class FilesActivity : AppCompatActivity() {
                 .ifEmpty { getString(R.string.files_title) }
         Mode.CATEGORY -> when {
             fsStack.isEmpty() -> categoryLabel(category)
-            category == "download" && fsStack.size == 1 -> categoryLabel(category)
+            InternalStorage.isRootSeededCategory(category) && fsStack.size == 1 ->
+                categoryLabel(category)
             else -> fsStack.last().name
         }
         Mode.FAVORITES -> getString(R.string.files_favorites)
@@ -783,8 +823,12 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    /** A loaded list plus the cap it hit (0 = complete list). */
-    private data class Capped(val entries: List<Entry>, val cappedAt: Int = 0)
+    /** A loaded list plus the cap it hit (0 = complete list) and any listing failure reason. */
+    private data class Capped(
+        val entries: List<Entry>,
+        val cappedAt: Int = 0,
+        val problem: DirListingProblem = DirListingProblem.NONE
+    )
 
     private fun loadEntries(forMode: Mode): Capped {
         // Trash cleanup is automatic: purge entries older than 30 days whenever the user
@@ -818,7 +862,7 @@ class FilesActivity : AppCompatActivity() {
         }
         primeChildCounts(resolved)
         val filtered = resolved.filter { showHidden || !FileNames.isHiddenName(it.name) }
-        return Capped(sortEntries(filtered), raw.cappedAt)
+        return Capped(sortEntries(filtered), raw.cappedAt, raw.problem)
     }
 
     /** Number of children a folder row shows: hidden entries stay out unless [showHidden]. */
@@ -881,11 +925,43 @@ class FilesActivity : AppCompatActivity() {
      * files (PDF, HWP, DOCX, ZIP, APK…) that MediaStore never exposes appear.
      */
     private fun categoryEntries(): Capped = when {
+        category == InternalStorage.CATEGORY -> internalStorageEntries()
         fsStack.isNotEmpty() -> Capped(fsDirEntries(fsStack.last()))
         category == "download" && allFilesAccess -> Capped(fsDirEntries(LocalFiles.downloadDirectory()))
         category == "document" && allFilesAccess -> fsDocumentEntries()
         category == "recent" && allFilesAccess -> fsRecentEntries()
         else -> mediaStoreEntries(category)
+    }
+
+    /**
+     * 내부 저장소 listing: the folder at the top of [fsStack] (root when the stack is
+     * empty), or a classified failure so restricted/unreadable folders never look empty.
+     */
+    private fun internalStorageEntries(): Capped {
+        val root = LocalFiles.externalRoot()
+        val dir = fsStack.lastOrNull() ?: root
+        val mounted = runCatching {
+            Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+        }.getOrDefault(false)
+        val restricted = InternalStorage.isRestrictedDirectory(dir, root, Build.VERSION.SDK_INT)
+        val files = if (allFilesAccess && mounted && !restricted) {
+            runCatching { dir.listFiles() }.getOrNull()
+        } else null
+        if (files == null) {
+            val exists = runCatching { dir.exists() }.getOrDefault(false)
+            return Capped(
+                emptyList(),
+                problem = InternalStorage.diagnoseListingFailure(
+                    dir = dir,
+                    root = root,
+                    sdkInt = Build.VERSION.SDK_INT,
+                    hasPermission = allFilesAccess,
+                    storageMounted = mounted,
+                    dirExists = exists
+                )
+            )
+        }
+        return Capped(files.map { entryOfFile(it) })
     }
 
     private fun fsDirEntries(dir: File): List<Entry> {
@@ -1177,11 +1253,24 @@ class FilesActivity : AppCompatActivity() {
             entries.isEmpty() -> R.string.files_empty to R.drawable.ic_empty_folder
             else -> R.string.files_no_results to R.drawable.ic_empty_search
         }
-        binding.txtFilesEmpty.text = getString(emptyState.first)
-        binding.imgFilesEmpty.setImageResource(emptyState.second)
+        val problemText = listProblemMessage()
+        binding.txtFilesEmpty.text = problemText ?: getString(emptyState.first)
+        binding.imgFilesEmpty.setImageResource(
+            if (problemText != null) R.drawable.ic_lock else emptyState.second
+        )
         binding.emptyFilesState.visibility =
             if (visible.isEmpty()) View.VISIBLE else View.GONE
         notifyAdapters()
+    }
+
+    /** Friendly Korean reason for a failed folder listing, or null when the folder is fine. */
+    private fun listProblemMessage(): String? = when (listProblem) {
+        DirListingProblem.NONE -> null
+        DirListingProblem.PERMISSION_DENIED -> getString(R.string.files_dir_permission_needed)
+        DirListingProblem.RESTRICTED -> getString(R.string.files_dir_restricted)
+        DirListingProblem.MISSING -> getString(R.string.files_dir_missing)
+        DirListingProblem.UNAVAILABLE -> getString(R.string.files_dir_unavailable)
+        DirListingProblem.UNREADABLE -> getString(R.string.files_dir_unreadable)
     }
 
     private fun withDateHeaders(list: List<Entry>): List<Entry> {
@@ -1481,7 +1570,7 @@ class FilesActivity : AppCompatActivity() {
         val crumbs = mutableListOf(home)
         when (mode) {
             Mode.CATEGORY -> {
-                val rootInStack = category == "download" && fsStack.isNotEmpty()
+                val rootInStack = InternalStorage.isRootSeededCategory(category) && fsStack.isNotEmpty()
                 val atCategoryRoot = fsStack.isEmpty() || (rootInStack && fsStack.size == 1)
                 var categoryClick: (() -> Unit)? = null
                 if (!atCategoryRoot) {
@@ -1628,6 +1717,7 @@ class FilesActivity : AppCompatActivity() {
             "download" -> LocalFiles.downloadDirectory()
             "document" -> LocalFiles.documentsDirectory()
             "recent" -> LocalFiles.downloadDirectory()
+            InternalStorage.CATEGORY -> LocalFiles.externalRoot()
             else -> null
         }
     }

@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.5] - 2027-01-03
+### Added
+- **내부 저장소(Internal Storage) 폴더 탐색 (`ui/MainActivity`, `ui/FilesActivity`, `util/InternalStorage`, `util/FilesBackPolicy`)**: 홈의 내 저장소 카드에 `내부 저장소` 항목을 추가했습니다. 누르면 다운로드의 상위 폴더인 공유 저장소 루트(`Environment.getExternalStorageDirectory()`, 보통 `/storage/emulated/0`)부터 폴더·파일을 탐색합니다. 파일 관리자 카테고리 칩에도 `내부 저장소`가 생겼습니다.
+  - 브레드크럼 `내 저장소 › 내부 저장소 › Download › …`, 폴더 탭으로 진입, 시스템 Back/뒤로가기로 상위 폴더 이동. 루트에서 Back하면 홈으로 돌아가고 루트 위로는 올라가지 않습니다.
+  - 기존 파일 작업(여러 개 선택, 내장 뷰어, 복사·이동·이름 변경·삭제·휴지통, ZIP, 공유, LAN 전송, 검색, 정렬, 숨김 파일)을 그대로 사용합니다. 폴더 먼저·사용자 정렬 기준, 항목 수·크기·날짜 표기도 기존 삼성 '내 파일' 스타일 그대로입니다.
+  - 권한: API 22는 설치 시 허용 그대로, API 23~29는 `READ/WRITE_EXTERNAL_STORAGE` 런타임 요청(WRITE `maxSdkVersion` 28→29), API 30+는 `MANAGE_EXTERNAL_STORAGE`('모든 파일 접근') 안내 배너. 설정에서 돌아오면 자동으로 루트를 다시 엽니다.
+  - Android 11+에서 막힌 `Android/data`·`Android/obb`, 권한 없음, 저장소 미연결, 사라진 폴더, 열 수 없는 폴더는 빈 화면 대신 친절한 한국어 안내를 보여 줍니다. `listFiles()` null·저장소 미마운트에서도 크래시하지 않습니다.
+  - 단위 테스트 `InternalStorageTest`(경로 경계·`..` 탈출·제한 폴더·실패 분류)와 `FilesBackPolicyTest` 내부 저장소 뒤로가기 경계 테스트를 추가했습니다.
+
 ## [0.30.3] - 2027-01-03
 ### Fixed
 - **동영상 플레이어 컨트롤 겹침 수정 (`ui/viewer/MediaViewerActivity`, `ui/viewer/ViewerChrome`)**: v0.29.1에서 만든 사용자 컨트롤(중앙 이전/재생/다음, 하단 `1.0× · 화면비 · 자막 · 잠금 · 더보기`)이 Media3 `PlayerView`의 기본 컨트롤을 끄지 않은 채 그 위에 그려져 두 컨트롤 층이 겹쳤습니다. 세로 화면에서 `00:05`·`1.0×`·`00:18`이 같은 줄에 포개지고, 기본 컨트롤의 설정 톱니와 5초/15초 건너뛰기 아이콘까지 함께 보이던 문제입니다.

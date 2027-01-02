@@ -85,6 +85,65 @@ class FilesBackPolicyTest {
     }
 
     @Test
+    fun internalStorageOpenedFromHome_atRoot_finishesToCaller() {
+        // The internal storage browser starts with /storage/emulated/0 pushed (size 1).
+        assertEquals(
+            FilesBackAction.FINISH_TO_CALLER,
+            decide(
+                mode = FilesBackLocation.CATEGORY,
+                category = "internal",
+                fsStackSize = 1,
+                entryMode = FilesBackLocation.CATEGORY,
+                entryCategory = "internal"
+            )
+        )
+    }
+
+    @Test
+    fun internalStorageOpenedFromHome_subfolder_goesUpToRootThenFinishes() {
+        assertEquals(
+            FilesBackAction.GO_UP,
+            decide(
+                mode = FilesBackLocation.CATEGORY,
+                category = "internal",
+                fsStackSize = 2,
+                entryMode = FilesBackLocation.CATEGORY,
+                entryCategory = "internal"
+            )
+        )
+        assertEquals(
+            FilesBackAction.FINISH_TO_CALLER,
+            decide(
+                mode = FilesBackLocation.CATEGORY,
+                category = "internal",
+                fsStackSize = 1,
+                entryMode = FilesBackLocation.CATEGORY,
+                entryCategory = "internal"
+            )
+        )
+    }
+
+    @Test
+    fun internalStorageOpenedFromFilesPage_atRoot_goesToFilesHome() {
+        assertEquals(
+            FilesBackAction.GO_FILES_HOME,
+            decide(
+                mode = FilesBackLocation.CATEGORY,
+                category = "internal",
+                fsStackSize = 1
+            )
+        )
+        assertEquals(
+            FilesBackAction.GO_UP,
+            decide(
+                mode = FilesBackLocation.CATEGORY,
+                category = "internal",
+                fsStackSize = 3
+            )
+        )
+    }
+
+    @Test
     fun categoryOpenedFromHome_subfolder_goesUp() {
         assertEquals(
             FilesBackAction.GO_UP,
