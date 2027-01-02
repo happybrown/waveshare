@@ -24,6 +24,7 @@ import com.waveshare.app.transfer.PairPromptGate
 import com.waveshare.app.transfer.PairPromptTiming
 import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
+import com.waveshare.app.transfer.StorageReservation
 import com.waveshare.app.transfer.TransferServer
 import com.waveshare.app.ui.MainActivity
 import com.waveshare.app.util.AppPreferences
@@ -80,6 +81,10 @@ class TransferForegroundService : Service() {
     // to be overwritten by the next sender, orphaning the first prompt until its timeout.
     private val promptQueue = ArrayDeque<PendingPairPrompt>()
     private val promptGate = PairPromptGate()
+
+    // Bytes reserved by receive sessions still running, so concurrent sessions
+    // cannot each pass the free-space check against the same free bytes.
+    private val storageReservation = StorageReservation()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -165,10 +170,6 @@ class TransferForegroundService : Service() {
             onPairRequest = { req ->
                 // A sender is knocking: make sure the CPU stays awake for the prompt/handshake.
                 refreshWakeLock()
-                if (!storage.hasEnoughInternalSpace(req.totalBytes)) {
-                    updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
-                    return@TransferServer false
-                }
                 // One prompt per sender, a bounded queue, and a cooldown after a rejection:
                 // a flooding peer is auto-rejected instead of stacking dialogs or evicting
                 // another sender's waiting prompt.
@@ -233,6 +234,15 @@ class TransferForegroundService : Service() {
                     promptGate.exit(req.senderAddress, accepted, System.currentTimeMillis())
                 }
                 accepted
+            },
+            onReserveStorage = { totalBytes ->
+                val required = StorageAdapter.requiredSpaceForReceive(totalBytes)
+                val ok = storageReservation.tryReserve(storage.availableInternalBytes(), required)
+                if (!ok) updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
+                ok
+            },
+            onReleaseStorage = { totalBytes ->
+                storageReservation.release(StorageAdapter.requiredSpaceForReceive(totalBytes))
             },
             onCommitFile = { stagedFile, safeName, mimeType ->
               // Serialize commits: SAF target-name resolution is check-then-act, so
