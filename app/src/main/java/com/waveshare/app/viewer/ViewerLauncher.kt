@@ -75,6 +75,11 @@ object ViewerLauncher {
         runCatching { ViewerSource.cleanupCache(context.applicationContext) }
         val token = ViewerSession.set(items)
         val intent = Intent(context, target).apply {
+            // Carry the item URI as intent data with a read grant so a file
+            // handed over by another app (file association) stays readable in
+            // the viewer activity even after the trampoline activity finishes.
+            data = item.uri
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra(EXTRA_TOKEN, token)
             putExtra(EXTRA_INDEX, i)
             putExtra(EXTRA_URI, item.uri.toString())

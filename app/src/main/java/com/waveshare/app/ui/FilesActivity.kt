@@ -389,6 +389,23 @@ class FilesActivity : AppCompatActivity() {
         applyViewMode()
         val extraCategory = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_CATEGORY) else null
         val extraMode = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_MODE) else null
+        // File association: an archive handed over by another app opens
+        // straight in the archive browser (rotation restores via zipSource).
+        val extraArchive = if (savedInstanceState == null) {
+            intent?.getStringExtra(EXTRA_ARCHIVE_URI)?.let { raw ->
+                Entry(
+                    uri = Uri.parse(raw),
+                    name = intent.getStringExtra(EXTRA_ARCHIVE_NAME).orEmpty()
+                        .ifEmpty { "archive.zip" },
+                    isDirectory = false,
+                    size = intent.getLongExtra(EXTRA_ARCHIVE_SIZE, 0L),
+                    modified = 0L,
+                    mime = intent.getStringExtra(EXTRA_ARCHIVE_MIME)
+                )
+            }
+        } else {
+            null
+        }
         if (savedInstanceState == null) {
             entryMode = when {
                 extraCategory != null -> Mode.CATEGORY
@@ -399,6 +416,7 @@ class FilesActivity : AppCompatActivity() {
             entryCategory = extraCategory.orEmpty()
         }
         when {
+            extraArchive != null -> openZipContents(extraArchive)
             extraCategory != null -> openCategory(extraCategory)
             extraMode == MODE_FAVORITES -> { mode = Mode.FAVORITES; refresh() }
             extraMode == MODE_TRASH -> { mode = Mode.TRASH; refresh() }
@@ -4130,5 +4148,11 @@ class FilesActivity : AppCompatActivity() {
         const val EXTRA_MODE = "extra_mode"
         const val MODE_FAVORITES = "favorites"
         const val MODE_TRASH = "trash"
+
+        /** Archive handed over by another app (file association entry). */
+        const val EXTRA_ARCHIVE_URI = "extra_archive_uri"
+        const val EXTRA_ARCHIVE_NAME = "extra_archive_name"
+        const val EXTRA_ARCHIVE_SIZE = "extra_archive_size"
+        const val EXTRA_ARCHIVE_MIME = "extra_archive_mime"
     }
 }

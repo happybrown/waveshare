@@ -283,6 +283,8 @@
     <string name="viewer_more">더보기</string>
     <string name="viewer_open_with">다른 앱으로 열기</string>
     <string name="viewer_open_failed">파일을 열지 못했어요</string>
+    <string name="viewer_open_no_file">열 파일이 없어요</string>
+    <string name="viewer_open_unsupported">WaveShare에서 열 수 없는 형식이에요</string>
     <string name="viewer_share_failed">공유할 파일을 준비하지 못했어요</string>
     <string name="viewer_saved">저장했어요</string>
     <string name="viewer_save_failed">저장하지 못했어요</string>
