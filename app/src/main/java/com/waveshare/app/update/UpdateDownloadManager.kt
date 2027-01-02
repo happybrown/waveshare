@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +37,13 @@ object UpdateDownloadManager {
         /** [file] is fetched and checked, waiting for the sheet to hand it to the installer. */
         class Done(val release: UpdateCheck.Release, val file: File) : State()
 
+        /**
+         * [file] was handed to the sheet, which is at the permission/install step. Kept as a
+         * live session (instead of dropping to Idle) so rotating at that step re-shows the
+         * sheet at the same place; it ends on explicit dismiss or installer commit.
+         */
+        class InstallReady(val release: UpdateCheck.Release, val file: File) : State()
+
         /** The download for [release] failed; [failure] says why (null: cancelled). */
         class Failed(val release: UpdateCheck.Release, val failure: UpdateDownload.Failure?) : State()
     }
@@ -47,11 +55,19 @@ object UpdateDownloadManager {
 
     private var job: Job? = null
 
+    /**
+     * Session generation: bumped on every start/cancel. A job only publishes progress/results
+     * while its generation is still current, so a cancelled session that finishes late (same
+     * version restarted) cannot overwrite the new session's state.
+     */
+    private val gate = GenerationGate()
+
     /** The release this session belongs to, or null while idle. */
     val release: UpdateCheck.Release?
         get() = when (val s = _state.value) {
             is State.Downloading -> s.release
             is State.Done -> s.release
+            is State.InstallReady -> s.release
             is State.Failed -> s.release
             State.Idle -> null
         }
@@ -64,6 +80,7 @@ object UpdateDownloadManager {
         get() = when (val s = _state.value) {
             is State.Downloading -> s.release.apk != null
             is State.Done -> s.file.exists()
+            is State.InstallReady -> s.file.exists()
             else -> false
         }
 
@@ -75,26 +92,31 @@ object UpdateDownloadManager {
         val current = _state.value
         if (current is State.Downloading && current.release.version == release.version) return
         if (current is State.Done && current.release.version == release.version && current.file.exists()) return
-        job?.cancel()
+        if (current is State.InstallReady && current.release.version == release.version && current.file.exists()) return
+        val generation = gate.next()
+        val previous = job
         job = null
         val apk = release.apk
         if (apk == null) {
+            previous?.cancel()
             _state.value = State.Failed(release, UpdateDownload.Failure.DOWNLOAD)
             return
         }
         _state.value = State.Downloading(release, 0L, apk.size)
         val app = context.applicationContext
         job = scope.launch {
+            // The previous session's IO must fully stop before this one touches the same
+            // cache folder/.part: cancelling alone races the restart against it.
+            previous?.cancelAndJoin()
+            if (!gate.isCurrent(generation)) return@launch
             val (file, failure) = UpdateDownload(app).download(release) { read, total ->
-                val s = _state.value
-                if (s is State.Downloading && s.release.version == release.version) {
+                if (gate.isCurrent(generation) && _state.value is State.Downloading) {
                     _state.value = State.Downloading(release, read, total)
                 }
             }
-            val s = _state.value
-            // Only the session that is still current publishes its result: a cancelled or
-            // superseded job must not overwrite the state of the next download.
-            if (s is State.Downloading && s.release.version == release.version) {
+            // Only the current generation publishes its result: a cancelled or superseded
+            // job must not overwrite the state of the next download, even for the same version.
+            if (gate.isCurrent(generation) && _state.value is State.Downloading) {
                 _state.value = when {
                     file != null -> State.Done(release, file)
                     !coroutineContext.isActive -> State.Idle
@@ -106,19 +128,45 @@ object UpdateDownloadManager {
 
     /** The user cancelled, or closed the sheet mid-download: stop it and leave nothing behind. */
     fun cancel(context: Context) {
-        job?.cancel()
+        gate.next()
+        val previous = job
         job = null
         _state.value = State.Idle
-        UpdateDownload.clearCache(context)
+        val app = context.applicationContext
+        // Clear only after the download IO has actually stopped, so it cannot recreate
+        // files behind the cleanup (or fight a restart over the same .part).
+        scope.launch {
+            previous?.cancelAndJoin()
+            UpdateDownload.clearCache(app)
+        }
     }
 
-    /** The sheet handed [State.Done]'s file to the installer: the session is over. */
+    /** The sheet took [State.Done]'s file to the permission/install step: keep it restorable. */
+    fun markInstallReady() {
+        val s = _state.value
+        if (s is State.Done) _state.value = State.InstallReady(s.release, s.file)
+    }
+
+    /** The installer committed, or the sheet was explicitly dismissed at the install step. */
     fun consume() {
-        if (_state.value is State.Done) _state.value = State.Idle
+        if (_state.value is State.Done || _state.value is State.InstallReady) {
+            _state.value = State.Idle
+        }
     }
 
     /** Forgets a finished failure (the sheet was closed); the cached files are left alone. */
     fun reset() {
         if (job?.isActive != true && _state.value is State.Failed) _state.value = State.Idle
     }
+}
+
+/** Monotonic session generation; only the latest generation may publish state. */
+internal class GenerationGate {
+    private var current = 0L
+
+    @Synchronized
+    fun next(): Long = ++current
+
+    @Synchronized
+    fun isCurrent(generation: Long): Boolean = generation == current
 }

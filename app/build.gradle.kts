@@ -14,8 +14,15 @@ plugins {
 
 // 버전: CI에서는 태그(v1.2.3)로 -PappVersion=1.2.3을 넘긴다. 로컬 기본값은 gradle.properties.
 val appVersion = (findProperty("appVersion") as String?) ?: "0.0.0"
+// major*1_000_000 + minor*1_000 + patch (minor/patch each 0..999): the old
+// major*10000+minor*100+patch collided once minor or patch reached 100
+// (0.30.0 and 0.29.100 both gave 3000). The new formula stays monotonic over
+// every shipped build: the last old-formula release, v0.30.1, was code 3001,
+// and v0.30.2 under the new formula is 30002. Keep this formula from now on.
 val appVersionCode = appVersion.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }.let {
-    it.getOrElse(0) { 0 } * 10000 + it.getOrElse(1) { 0 } * 100 + it.getOrElse(2) { 0 }
+    it.getOrElse(0) { 0 }.coerceAtLeast(0) * 1_000_000 +
+        it.getOrElse(1) { 0 }.coerceIn(0, 999) * 1_000 +
+        it.getOrElse(2) { 0 }.coerceIn(0, 999)
 }.coerceAtLeast(1)
 
 // Bundle the repo CHANGELOG.md as an asset so Settings can show past changes offline.

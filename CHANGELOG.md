@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.2] - 2027-01-03
+### Fixed
+- **릴리스 워크플로 태그 고정·검증 (`.github/workflows/release.yml`, `android-build.yml`)**: 수동 실행 시 입력 태그 커밋을 체크아웃하고 릴리스 `tag_name`을 고정합니다. 이전에는 기본 브랜치 HEAD를 입력 태그 버전명으로 배포할 수 있었습니다. 빌드 전 단위 테스트, `apksigner verify` 서명 검증, `.sha256` 체크섬 파일 생성을 추가해 인앱 업데이트가 체크섬 없이 실패하지 않게 했습니다. CI는 시스템 Gradle 대신 래퍼(`./gradlew`)를 쓰고 릴리스(R8) 빌드도 검증합니다. `gradlew` 실행 비트를 켰습니다.
+- **업데이트 취소-재시작 경합 (`update/UpdateDownloadManager`)**: 세션 세대(generation) 토큰을 도입해 취소·대체된 세대가 늦게 끝나도 새 세션 상태를 덮지 못하고, 재시작과 캐시 정리는 이전 다운로드 IO가 완전히 멈춘 뒤에만 시작합니다. 같은 버전 재시작에서도 같은 `.part`를 동시에 쓰지 않습니다.
+- **설치 단계 회전 복원 (`update/UpdateSheet`, `update/UpdateDownloadManager`)**: 다운로드 완료 후 권한/설치 단계에서 회전해도 시트가 그 단계로 복원됩니다. 이전에는 세션을 Idle로 버려 시트가 사라졌습니다. 명시적으로 닫거나 설치가 커밋되면 세션이 끝납니다.
+- **APK versionName 대조 (`update/UpdateDownload`)**: 설치 전 APK의 `versionName`이 릴리스 버전과 같은지 확인합니다. 이름만 맞고 내용이 다른 자산은 설치하지 않습니다.
+- **versionCode 공식 (`app/build.gradle.kts`)**: `major*1_000_000+minor*1_000+patch`로 바꿔 minor/patch가 100을 넘어도 충돌하지 않습니다. 구 공식 마지막 릴리스 v0.30.1(code 3001)보다 v0.30.2(code 30002)가 커서 단조 증가가 유지됩니다.
+- 단위 테스트 2건 추가(versionName 대조, 세대 게이트).
+
 ## [0.30.1] - 2027-01-03
 ### Fixed
 - **동시 세션 파일 충돌 (`transfer/TransferSession`, `service/TransferForegroundService`, `util/LocalCopyGuard`)**: 같은 이름+같은 SHA를 두 세션이 동시에 받으면 동일 `.part`를 서로 깨뜨리던 문제를 고쳤습니다. 첫 세션이 재개용 정식 `.part`를 점유하고 동시 중복은 세션 고유 `.part`에 받습니다(재전송 재개는 그대로). 최종 커밋 이름은 빈 파일 생성으로 원자적으로 예약하고, 이름이 (998)까지 차면 기존 파일을 덮어쓰는 대신 저장 실패로 처리합니다. SAF 커밋은 세션 간 직렬화합니다.

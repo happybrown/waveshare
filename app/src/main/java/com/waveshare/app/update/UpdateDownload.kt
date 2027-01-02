@@ -42,7 +42,9 @@ class UpdateDownload(private val context: Context) {
         /** The archive could not be read as this app's package at all. */
         APK_UNREADABLE,
         /** The archive is not newer than the running version. */
-        NOT_NEWER
+        NOT_NEWER,
+        /** The archive's versionName is not the release version it was fetched as. */
+        VERSION_MISMATCH
     }
 
     /**
@@ -83,7 +85,7 @@ class UpdateDownload(private val context: Context) {
                         main.post { onProgress(read, total) }
                     }
                 },
-                isUpdateForThisApp = { file -> isUpdateForThisApp(file) }
+                isUpdateForThisApp = { file -> isUpdateForThisApp(file, release.version) }
             )
             when (outcome) {
                 is UpdateFetcher.Outcome.Ok -> outcome.file to null
@@ -95,7 +97,7 @@ class UpdateDownload(private val context: Context) {
      * Null when [file] is this package, newer than the running version, signed by its
      * key; otherwise the reason it is not.
      */
-    private fun isUpdateForThisApp(file: File): Failure? {
+    private fun isUpdateForThisApp(file: File, expectedVersion: String): Failure? {
         val pm = context.packageManager
         // GET_SIGNATURES must ride along on API 28+: on Android 13,
         // getPackageArchiveInfo with only GET_SIGNING_CERTIFICATES returns a null
@@ -110,6 +112,11 @@ class UpdateDownload(private val context: Context) {
         val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
             ?: return Failure.APK_UNREADABLE
         if (archive.packageName != context.packageName) return Failure.APK_UNREADABLE
+        // The bytes must be the version the release named, not just any newer build:
+        // a mislabeled or swapped asset must not install under this version's notes.
+        if (!versionNameMatches(expectedVersion, archive.versionName)) {
+            return Failure.VERSION_MISMATCH
+        }
         val installed = try {
             pm.getPackageInfo(context.packageName, flags)
         } catch (e: PackageManager.NameNotFoundException) {
@@ -191,6 +198,10 @@ class UpdateDownload(private val context: Context) {
         }
 
         fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+        /** True when the archive's versionName is exactly the expected release version. */
+        internal fun versionNameMatches(expected: String, actual: String?): Boolean =
+            actual != null && actual.trim().removePrefix("v") == expected.trim().removePrefix("v")
 
         /** SHA-256 hex of each certificate's bytes, duplicates removed. */
         internal fun signerHashes(certs: List<ByteArray>): Set<String> {

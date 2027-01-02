@@ -179,6 +179,7 @@ object UpdateSheet {
                 UpdateDownload.Failure.SIGNATURE_MISMATCH -> R.string.update_failed_signature
                 UpdateDownload.Failure.APK_UNREADABLE -> R.string.update_failed_apk_unreadable
                 UpdateDownload.Failure.NOT_NEWER -> R.string.update_failed_not_newer
+                UpdateDownload.Failure.VERSION_MISMATCH -> R.string.update_failed_version_mismatch
                 else -> R.string.update_failed_download
             }
             v.progressBox.isVisible = true
@@ -254,6 +255,7 @@ object UpdateSheet {
                     }
                 }
                 installJob = null
+                if (result is UpdateInstaller.Result.Committed) UpdateDownloadManager.consume()
                 if (closed || step != Step.INSTALL_READY) return@launch
                 // The installer has answered (its confirmation is Android's screen now), so
                 // the in-flight bar has nothing left to say: hide it, the hint below carries it.
@@ -270,7 +272,7 @@ object UpdateSheet {
             }
         }
 
-        fun onDownloaded(f: File) {
+        fun onDownloaded(f: File, openSettings: Boolean = true) {
             file = f
             if (canInstall(activity)) {
                 openInstaller()
@@ -288,12 +290,12 @@ object UpdateSheet {
                 v.btnPrimary.isVisible = true
                 v.btnPrimary.isEnabled = true
                 v.btnPrimary.text = activity.getString(R.string.update_button_open_settings)
-                openUnknownSourcesSettings()
+                if (openSettings) openUnknownSourcesSettings()
             }
-            // The download is done with: hand the session over to the installer so a re-shown
-            // sheet (after rotation) does not try to install it a second time. After the step
-            // above is set, so the Idle this publishes is not read as "cancelled".
-            UpdateDownloadManager.consume()
+            // Keep the session live at the permission/install step: rotating here re-shows
+            // the sheet at this step (showIfActive) instead of losing the downloaded file.
+            // It ends on explicit dismiss or when the installer commits.
+            UpdateDownloadManager.markInstallReady()
         }
 
         fun showDownloadingUi() {
@@ -329,6 +331,7 @@ object UpdateSheet {
                     val stateVersion = when (s) {
                         is UpdateDownloadManager.State.Downloading -> s.release.version
                         is UpdateDownloadManager.State.Done -> s.release.version
+                        is UpdateDownloadManager.State.InstallReady -> s.release.version
                         is UpdateDownloadManager.State.Failed -> s.release.version
                         UpdateDownloadManager.State.Idle -> null
                     }
@@ -343,6 +346,11 @@ object UpdateSheet {
                         }
                         is UpdateDownloadManager.State.Done -> {
                             if (step == Step.DOWNLOADING || step == Step.READY) onDownloaded(s.file)
+                        }
+                        is UpdateDownloadManager.State.InstallReady -> {
+                            // Restored after rotation at the permission/install step. Do not
+                            // auto-open Settings again; the button offers it.
+                            if (step == Step.READY) onDownloaded(s.file, openSettings = false)
                         }
                         is UpdateDownloadManager.State.Failed -> {
                             if (step == Step.DOWNLOADING) showFailed(s.failure)
@@ -424,6 +432,9 @@ object UpdateSheet {
                 installJob = null
                 if (step == Step.DOWNLOADING) {
                     UpdateDownloadManager.cancel(activity)
+                }
+                if (step == Step.PERMISSION || step == Step.INSTALL_READY) {
+                    UpdateDownloadManager.consume()
                 }
                 // The cache only: a downloaded APK a later check may still use stays until clean().
                 if (step == Step.DOWNLOADING || step == Step.FAILED) UpdateDownload.clearCache(activity)
