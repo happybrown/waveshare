@@ -859,7 +859,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var lastSendProgressUiAtMs = 0L
+
     private fun updateTransferProgressUi(p: com.waveshare.app.transfer.TransferProgress) {
+        // Progress arrives per chunk; repainting the UI that often is wasteful
+        // on fast links. Terminal events always go through.
+        val nowMs = System.currentTimeMillis()
+        if (p.active && nowMs - lastSendProgressUiAtMs < 250L) return
+        lastSendProgressUiAtMs = nowMs
         transferActive = p.active
         val pct = TransferStatusFormat.percent(p.transferredBytes, p.totalBytes)
         binding.progressTransfer.visibility = if (p.active) View.VISIBLE else View.GONE
