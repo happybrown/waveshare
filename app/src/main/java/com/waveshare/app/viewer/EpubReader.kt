@@ -56,6 +56,15 @@ object EpubReader {
     /** Most image blocks kept per chapter; extras are dropped instead of exploding views. */
     const val MAX_IMAGE_BLOCKS = 64
 
+    // Structural caps: text/byte budgets alone do not stop a book made of tens
+    // of thousands of one-character chapters or tiny <p> blocks, which would
+    // explode section/block objects and the views built from them.
+    const val MAX_SECTIONS = 2_000
+    const val MAX_BLOCKS_PER_SECTION = 2_000
+    const val MAX_MANIFEST_ITEMS = 10_000
+    const val MAX_WALK_NODES = 200_000
+    const val MAX_WALK_DEPTH = 64
+
     private val BLOCK_TAGS = setOf(
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre",
         "tr", "section", "article", "header", "footer", "figcaption", "dt", "dd"
@@ -82,20 +91,28 @@ object EpubReader {
                 ?.takeIf { it.isNotEmpty() } ?: file.name
 
             val manifest = HashMap<String, String>()
+            var manifestTruncated = false
             Regex("<item\\b([^>]*)/?>").findAll(opf).forEach { m ->
+                if (manifest.size >= MAX_MANIFEST_ITEMS) {
+                    manifestTruncated = true
+                    return@forEach
+                }
                 val attrs = m.groupValues[1]
                 val id = attr(attrs, "id") ?: return@forEach
                 val href = attr(attrs, "href") ?: return@forEach
                 manifest[id] = href
             }
-            val spine = Regex("<itemref\\b([^>]*)/?>").findAll(opf)
+            val spineAll = Regex("<itemref\\b([^>]*)/?>").findAll(opf)
                 .mapNotNull { attr(it.groupValues[1], "idref") }
                 .toList()
+            val spine = spineAll.take(MAX_SECTIONS)
+            if (spineAll.size > MAX_SECTIONS) manifestTruncated = true
 
             val entries = EntryIndex(zip)
             val sections = mutableListOf<Section>()
             var totalChars = 0
             var textTruncated = false
+            var blocksTruncated = false
             for (id in spine) {
                 if (totalChars >= maxTextChars) {
                     textTruncated = true
@@ -111,7 +128,9 @@ object EpubReader {
                 // Keep only images that really exist in the archive (canonical entry name),
                 // dropping external/data URIs, traversal attempts and missing files.
                 var imageCount = 0
-                val blocks = extractBlocks(body, chapterDir).mapNotNull { b ->
+                val rawBlocks = extractBlocks(body, chapterDir)
+                if (rawBlocks.size >= MAX_BLOCKS_PER_SECTION) blocksTruncated = true
+                val blocks = rawBlocks.mapNotNull { b ->
                     when (b) {
                         is Block.Text -> b
                         is Block.Image -> entries.canonical(b.entryPath)?.let {
@@ -140,7 +159,7 @@ object EpubReader {
                 sections += Section(heading.ifEmpty { "챕터 ${sections.size + 1}" }, text, finalBlocks)
             }
             if (sections.isEmpty()) return@use null
-            val truncated = reader.truncated || textTruncated
+            val truncated = reader.truncated || textTruncated || manifestTruncated || blocksTruncated
             val finished = if (truncated) withNotice(sections) else sections
             Book(title, finished, truncated)
         }
@@ -153,21 +172,34 @@ object EpubReader {
     fun extractBlocks(root: Element, chapterDir: String = ""): List<Block> {
         val blocks = mutableListOf<Block>()
         val pending = StringBuilder()
+        var nodesLeft = MAX_WALK_NODES
 
         fun flushText() {
             val cleaned = cleanText(pending.toString())
             pending.setLength(0)
-            if (cleaned.isNotEmpty()) blocks += Block.Text(cleaned)
+            if (cleaned.isEmpty()) return
+            if (blocks.size < MAX_BLOCKS_PER_SECTION) {
+                blocks += Block.Text(cleaned)
+            } else {
+                // Past the block cap, fold further text into the last text block
+                // (the caller's character budget still bounds its size) instead
+                // of creating unbounded blocks/views.
+                val last = blocks.lastOrNull()
+                if (last is Block.Text) {
+                    blocks[blocks.lastIndex] = Block.Text(last.value + "\n" + cleaned)
+                }
+            }
         }
 
         fun addImage(el: Element, src: String) {
             val resolved = resolveImagePath(chapterDir, src) ?: return
             val alt = el.attr("alt").trim()
             flushText()
-            blocks += Block.Image(resolved, alt)
+            if (blocks.size < MAX_BLOCKS_PER_SECTION) blocks += Block.Image(resolved, alt)
         }
 
-        fun walk(node: Node) {
+        fun walk(node: Node, depth: Int = 0) {
+            if (depth > MAX_WALK_DEPTH || nodesLeft-- <= 0) return
             when (node) {
                 is TextNode -> pending.append(node.text())
                 is Element -> {
@@ -192,12 +224,12 @@ object EpubReader {
                         if (pending.isNotEmpty() && pending.last() != '\n' && pending.last() != '\t') {
                             pending.append('\t')
                         }
-                        for (c in node.childNodes()) walk(c)
+                        for (c in node.childNodes()) walk(c, depth + 1)
                         return
                     }
                     val block = tag in BLOCK_TAGS
                     if (block && pending.isNotEmpty() && pending.last() != '\n') pending.append('\n')
-                    for (c in node.childNodes()) walk(c)
+                    for (c in node.childNodes()) walk(c, depth + 1)
                     if (block && pending.isNotEmpty() && pending.last() != '\n') pending.append('\n')
                 }
             }

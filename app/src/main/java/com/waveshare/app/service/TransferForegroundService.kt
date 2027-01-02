@@ -24,6 +24,7 @@ import com.waveshare.app.transfer.PairPromptGate
 import com.waveshare.app.transfer.PairPromptTiming
 import com.waveshare.app.transfer.TransferProgress
 import com.waveshare.app.transfer.TransferProtocol
+import com.waveshare.app.transfer.StorageReservation
 import com.waveshare.app.transfer.TransferServer
 import com.waveshare.app.ui.MainActivity
 import com.waveshare.app.util.AppPreferences
@@ -80,6 +81,15 @@ class TransferForegroundService : Service() {
     // to be overwritten by the next sender, orphaning the first prompt until its timeout.
     private val promptQueue = ArrayDeque<PendingPairPrompt>()
     private val promptGate = PairPromptGate()
+
+    // Bytes reserved by receive sessions still running, so concurrent sessions
+    // cannot each pass the free-space check against the same free bytes.
+    private val storageReservation = StorageReservation()
+
+    // Notification/StateFlow updates are throttled: progress arrives per chunk
+    // and reposting the notification that often floods the system UI on fast
+    // links. Terminal events are never throttled.
+    @Volatile private var lastProgressUiAtMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -165,10 +175,6 @@ class TransferForegroundService : Service() {
             onPairRequest = { req ->
                 // A sender is knocking: make sure the CPU stays awake for the prompt/handshake.
                 refreshWakeLock()
-                if (!storage.hasEnoughInternalSpace(req.totalBytes)) {
-                    updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
-                    return@TransferServer false
-                }
                 // One prompt per sender, a bounded queue, and a cooldown after a rejection:
                 // a flooding peer is auto-rejected instead of stacking dialogs or evicting
                 // another sender's waiting prompt.
@@ -233,6 +239,15 @@ class TransferForegroundService : Service() {
                     promptGate.exit(req.senderAddress, accepted, System.currentTimeMillis())
                 }
                 accepted
+            },
+            onReserveStorage = { totalBytes ->
+                val required = StorageAdapter.requiredSpaceForReceive(totalBytes)
+                val ok = storageReservation.tryReserve(storage.availableInternalBytes(), required)
+                if (!ok) updateNotification("저장 공간 부족으로 자동 거절됨", 0, false)
+                ok
+            },
+            onReleaseStorage = { totalBytes ->
+                storageReservation.release(StorageAdapter.requiredSpaceForReceive(totalBytes))
             },
             onCommitFile = { stagedFile, safeName, mimeType ->
               // Serialize commits: SAF target-name resolution is check-then-act, so
@@ -313,6 +328,9 @@ class TransferForegroundService : Service() {
     private fun handleProgress(progress: TransferProgress) {
         if (progress.active) {
             refreshWakeLock()
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastProgressUiAtMs < PROGRESS_UI_THROTTLE_MS) return
+            lastProgressUiAtMs = nowMs
             _progress.value = progress
             val pct = if (progress.totalBytes > 0) {
                 ((progress.transferredBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
@@ -506,6 +524,7 @@ class TransferForegroundService : Service() {
         const val KEY_DEVICE_ALIAS = "device_alias"
         const val KEY_BACKGROUND_ENABLED = "bg_enabled"
 
+        private const val PROGRESS_UI_THROTTLE_MS = 250L
         private const val ACTION_REFRESH_NAME = "com.waveshare.app.action.REFRESH_NAME"
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001

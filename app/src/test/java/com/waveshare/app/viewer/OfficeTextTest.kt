@@ -253,4 +253,11 @@ class OfficeTextTest {
         )
         assertEquals("라".repeat(60) + "마".repeat(40), out)
     }
+
+    @Test
+    fun emptySharedStringFloodIsCapped() {
+        val xml = "<sst>" + "<si></si>".repeat(OfficeText.MAX_SHARED_STRINGS + 100) + "</sst>"
+        val strings = OfficeText.sharedStrings(xml)
+        assertEquals(OfficeText.MAX_SHARED_STRINGS, strings.size)
+    }
 }

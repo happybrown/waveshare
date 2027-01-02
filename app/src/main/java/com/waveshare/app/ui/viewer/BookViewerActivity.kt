@@ -371,12 +371,18 @@ class BookViewerActivity : AppCompatActivity() {
             val decoded = withContext(Dispatchers.IO) {
                 val result = HashMap<String, Bitmap>()
                 var remaining = chapterBudget
+                // Total decompressed-bytes budget for the chapter, counting images
+                // that fail to decode too: 64 entries of 8MB that all fail used to
+                // decompress ~512MB for nothing.
+                var decompressedLeft = if (lowRam) 32L * 1024 * 1024 else 64L * 1024 * 1024
                 // One image at a time: bytes are released after each decode instead of
                 // holding every entry of the chapter in memory at once.
                 for (p in paths) {
-                    if (remaining < MIN_IMAGE_BUDGET) break
-                    val bytes = EpubReader.readImageBytes(file, p, EpubReader.MAX_IMAGE_BYTES)
+                    if (remaining < MIN_IMAGE_BUDGET || decompressedLeft <= 0L) break
+                    val cap = minOf(EpubReader.MAX_IMAGE_BYTES.toLong(), decompressedLeft).toInt()
+                    val bytes = EpubReader.readImageBytes(file, p, cap)
                         ?: continue
+                    decompressedLeft -= bytes.size.toLong()
                     val budget = remaining.coerceAtMost(MAX_IMAGE_BUDGET)
                     val bmp = decodeImage(bytes, maxDim, budget) ?: continue
                     result[p] = bmp

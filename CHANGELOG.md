@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.4] - 2027-01-03
+### Fixed
+- **slowloris·온라인 SAS grinding 방어 (`transfer/TransferSession`, `transfer/TransferGuards`)**: 단계별 총 데드라인(핸드셰이크 30초, 페어링 대기 80초, 청크 무진행 60초)을 둬 1바이트씩 흘리는 연결이 수신 슬롯을 영원히 점유하지 못하게 했습니다. IP당 동시 연결 2개·분당 핸드셰이크 시도 30회로 제한하고, 빈 청크 반복 상한과 진행 알림 스로틀(250ms)을 적용했습니다.
+- **EPUB/Office 구조 개수 상한 (`viewer/EpubReader`, `viewer/OfficeText`, `ui/viewer/BookViewerActivity`)**: 섹션 2000·챕터당 블록 2000·DOM walk 노드/깊이 상한, 공유 문자열 10만·문단 5만·슬라이드 2000·시트/행/셀 상한을 둬 작은 요소 수십만 개로 뷰가 폭발하지 않게 했습니다. 챕터 이미지 총 해압 바이트 예산(실패한 디코딩 포함)을 적용했습니다.
+- **QR 주소/포트 제한 (`pairing/QrPairingUri`)**: 사설/링크-로컬 LAN 주소와 비특권 포트(1024 이상)만 허용합니다. 공인 IP·루프백·특권 포트로 접속해 기기 이름이 담긴 HELLO를 보내는 QR을 거부합니다. `t` 토큰은 보안 요소가 아님을 명시했습니다.
+- **UDP beacon 방어 (`discovery/BeaconGuard`)**: 소스 IP당 device id 4개 상한, 신선한 id의 다른 IP 하이재킹 거부, 패킷 rate-limit과 목록 발행 디바운스를 적용했습니다.
+- **저장공간 예약·`.part` TTL·수신 검증 (`service/TransferForegroundService`, `transfer/TransferSession`, `ui/MainActivity`)**: 동시 세션이 같은 여유 공간을 중복 계산하지 않도록 세션 간 예약을 도입하고, 7일 지난 `.part`를 정리하며, 총량 상한(40GB)과 sha256 64자리 hex 형식 검증을 PAIR 단계에 추가했습니다. 수락 다이얼로그는 위험 파일을 먼저 ⚠로 표시합니다.
+- 단위 테스트 추가(TransferGuards, QR 거부, EPUB 블록 상한, Office 공유 문자열 상한).
+
 ## [0.30.3] - 2027-01-03
 ### Fixed
 - **동영상 플레이어 컨트롤 겹침 수정 (`ui/viewer/MediaViewerActivity`, `ui/viewer/ViewerChrome`)**: v0.29.1에서 만든 사용자 컨트롤(중앙 이전/재생/다음, 하단 `1.0× · 화면비 · 자막 · 잠금 · 더보기`)이 Media3 `PlayerView`의 기본 컨트롤을 끄지 않은 채 그 위에 그려져 두 컨트롤 층이 겹쳤습니다. 세로 화면에서 `00:05`·`1.0×`·`00:18`이 같은 줄에 포개지고, 기본 컨트롤의 설정 톱니와 5초/15초 건너뛰기 아이콘까지 함께 보이던 문제입니다.
