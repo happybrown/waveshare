@@ -1,6 +1,7 @@
 package com.waveshare.app
 
 import com.waveshare.app.update.UpdateCheck
+import com.waveshare.app.update.GenerationGate
 import com.waveshare.app.update.UpdateDownload
 import com.waveshare.app.update.UpdateFetcher
 import com.waveshare.app.update.UpdateHttp
@@ -367,5 +368,27 @@ class UpdateDownloadTest {
         assertEquals(2, hashes.size)
         assertTrue(hashes.all { it.length == 64 })
         assertEquals(emptySet<String>(), UpdateDownload.signerHashes(emptyList()))
+    }
+
+    @Test
+    fun versionNameMustMatchReleaseVersion() {
+        assertTrue(UpdateDownload.versionNameMatches("0.30.2", "0.30.2"))
+        assertTrue(UpdateDownload.versionNameMatches("v0.30.2", "0.30.2"))
+        assertFalse(UpdateDownload.versionNameMatches("0.30.2", "0.30.1"))
+        assertFalse(UpdateDownload.versionNameMatches("0.30.2", "0.31.0"))
+        assertFalse(UpdateDownload.versionNameMatches("0.30.2", null))
+        assertFalse(UpdateDownload.versionNameMatches("0.30.2", ""))
+    }
+
+    @Test
+    fun generationGateOnlyLatestPublishes() {
+        val gate = GenerationGate()
+        val first = gate.next()
+        assertTrue(gate.isCurrent(first))
+        val second = gate.next()
+        // A cancelled/superseded session finishing late must not publish over the restart,
+        // even when both sessions are for the same version.
+        assertFalse(gate.isCurrent(first))
+        assertTrue(gate.isCurrent(second))
     }
 }
