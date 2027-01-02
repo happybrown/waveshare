@@ -34,6 +34,98 @@ object ViewerKind {
         return if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase(Locale.ROOT) else ""
     }
 
+    /**
+     * Extension for a MIME type, used when a file handed over by another app
+     * (VIEW intent) has no usable name/extension. Only types the built-in
+     * viewers actually handle are listed; anything else returns "".
+     */
+    fun extensionForMime(mime: String?): String {
+        val m = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return MIME_EXTENSIONS[m] ?: when {
+            m.startsWith("image/") -> m.removePrefix("image/").substringBefore('+')
+            m.startsWith("video/") -> m.removePrefix("video/").substringBefore('+')
+            m.startsWith("audio/") -> m.removePrefix("audio/").substringBefore('+')
+            m == "text/plain" -> "txt"
+            m.startsWith("text/") -> m.removePrefix("text/").substringBefore('+')
+            else -> ""
+        }.takeIf { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() } }.orEmpty()
+    }
+
+    private val MIME_EXTENSIONS = mapOf(
+        "application/pdf" to "pdf",
+        "application/epub+zip" to "epub",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+        "application/vnd.android.package-archive" to "apk",
+        "application/zip" to "zip",
+        "application/x-zip-compressed" to "zip",
+        "application/x-tar" to "tar",
+        "application/gzip" to "gz",
+        "application/x-gzip" to "gz",
+        "application/json" to "json",
+        "application/xml" to "xml",
+        "font/ttf" to "ttf",
+        "font/otf" to "otf",
+        "application/x-font-ttf" to "ttf",
+        "application/x-font-otf" to "otf",
+        "application/font-sfnt" to "ttf",
+        "image/jpeg" to "jpg",
+        "image/svg+xml" to "svg",
+        "video/mp2t" to "ts",
+        "video/x-matroska" to "mkv",
+        "audio/mpeg" to "mp3",
+        "audio/x-wav" to "wav",
+        "audio/mp4" to "m4a"
+    )
+
+    /**
+     * Display name for a file received from another app: the provider's
+     * DISPLAY_NAME first, then the URI's last path segment, with the
+     * extension filled in from the MIME type when the name has none.
+     * Path separators and control/bidi characters are stripped because the
+     * name is peer-controlled text that ends up in titles and cache files.
+     */
+    fun resolveDisplayName(displayName: String?, lastPathSegment: String?, mime: String?): String {
+        val raw = listOf(displayName, lastPathSegment)
+            .firstOrNull { !it.isNullOrBlank() }
+            .orEmpty()
+        val cleaned = raw
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .replace(
+                Regex("[\\x00-\\x1F\\x7F\\u00AD\\u061C\\u180E\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]"),
+                ""
+            )
+            .trim()
+            .trimStart('.', ' ')
+            .take(180)
+        val ext = extensionForMime(mime)
+        return when {
+            cleaned.isEmpty() -> if (ext.isEmpty()) "file" else "file.$ext"
+            extensionOf(cleaned).isEmpty() && ext.isNotEmpty() -> "$cleaned.$ext"
+            else -> cleaned
+        }
+    }
+
+    /**
+     * True when the file association entry should route to the file manager's
+     * archive browser instead of a viewer. APK/EPUB/Office files are ZIP
+     * containers too, but their dedicated viewers win.
+     */
+    fun isArchiveAssociation(name: String, mime: String?): Boolean {
+        val kind = kindOf(name, mime)
+        if (kind == Kind.APK || kind == Kind.EPUB || kind == Kind.OFFICE) return false
+        val m = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (m in ARCHIVE_MIMES) return true
+        return ArchiveFormats.kindOf(name) != ArchiveKind.NONE
+    }
+
+    private val ARCHIVE_MIMES = setOf(
+        "application/zip", "application/x-zip-compressed", "application/x-tar",
+        "application/gzip", "application/x-gzip", "application/java-archive"
+    )
+
     fun kindOf(name: String, mime: String?): Kind {
         val m = mime?.lowercase(Locale.ROOT).orEmpty()
         val ext = extensionOf(name)

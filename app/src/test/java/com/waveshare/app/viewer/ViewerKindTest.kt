@@ -61,6 +61,81 @@ class ViewerKindTest {
     }
 
     @Test
+    fun extensionForMimeCoversAssociationTypes() {
+        assertEquals("pdf", ViewerKind.extensionForMime("application/pdf"))
+        assertEquals("epub", ViewerKind.extensionForMime("application/epub+zip"))
+        assertEquals(
+            "docx",
+            ViewerKind.extensionForMime(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+        assertEquals(
+            "xlsx",
+            ViewerKind.extensionForMime(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+        )
+        assertEquals("apk", ViewerKind.extensionForMime("application/vnd.android.package-archive"))
+        assertEquals("zip", ViewerKind.extensionForMime("application/zip"))
+        assertEquals("ttf", ViewerKind.extensionForMime("font/ttf"))
+        assertEquals("jpg", ViewerKind.extensionForMime("image/jpeg"))
+        assertEquals("png", ViewerKind.extensionForMime("image/png"))
+        assertEquals("svg", ViewerKind.extensionForMime("image/svg+xml"))
+        assertEquals("txt", ViewerKind.extensionForMime("text/plain; charset=utf-8"))
+        assertEquals("", ViewerKind.extensionForMime("application/octet-stream"))
+        assertEquals("", ViewerKind.extensionForMime(null))
+    }
+
+    @Test
+    fun resolveDisplayNamePrefersDisplayNameAndFillsExtension() {
+        assertEquals(
+            "photo.jpg",
+            ViewerKind.resolveDisplayName("photo.jpg", "12345", "image/jpeg")
+        )
+        assertEquals(
+            "12345.jpg",
+            ViewerKind.resolveDisplayName(null, "12345", "image/jpeg")
+        )
+        assertEquals(
+            "report.pdf",
+            ViewerKind.resolveDisplayName("report", null, "application/pdf")
+        )
+        assertEquals(
+            "file.epub",
+            ViewerKind.resolveDisplayName(null, null, "application/epub+zip")
+        )
+        assertEquals("file", ViewerKind.resolveDisplayName("", "", null))
+        // Peer-controlled names: path and bidi/control characters are stripped.
+        assertEquals(
+            "evil.pdf",
+            ViewerKind.resolveDisplayName("../../evil.pdf", null, "application/pdf")
+        )
+        assertEquals(
+            "ab.txt",
+            ViewerKind.resolveDisplayName("a\u202Eb.txt", null, "text/plain")
+        )
+    }
+
+    @Test
+    fun archiveAssociationRoutesArchivesButNotZipBasedDocuments() {
+        assertEquals(true, ViewerKind.isArchiveAssociation("pack.zip", "application/zip"))
+        assertEquals(true, ViewerKind.isArchiveAssociation("pack", "application/zip"))
+        assertEquals(true, ViewerKind.isArchiveAssociation("backup.tar.gz", null))
+        assertEquals(true, ViewerKind.isArchiveAssociation("photo.jpg.gz", "application/gzip"))
+        assertEquals(false, ViewerKind.isArchiveAssociation("app.apk", "application/vnd.android.package-archive"))
+        assertEquals(false, ViewerKind.isArchiveAssociation("book.epub", "application/epub+zip"))
+        assertEquals(
+            false,
+            ViewerKind.isArchiveAssociation(
+                "plan.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+        )
+        assertEquals(false, ViewerKind.isArchiveAssociation("photo.jpg", "image/jpeg"))
+    }
+
+    @Test
     fun extensionOfHandlesDotsAndCase() {
         assertEquals("jpg", ViewerKind.extensionOf("A.JPG"))
         assertEquals("", ViewerKind.extensionOf("noext"))

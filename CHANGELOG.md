@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.0] - 2027-01-03
+### Added
+- **파일 연결 (file association, `ui/OpenFileActivity`, `viewer/ViewerKind`)**: 다른 앱(파일앱·메신저·다운로드 등)에서 파일을 열 때 WaveShare를 선택할 수 있습니다. `VIEW` 인텐트 필터에 내장 뷰어가 실제로 지원하는 형식만 등록했습니다 — 이미지·동영상·음악·텍스트(`image/*`·`video/*`·`audio/*`·`text/*`), PDF, EPUB, Office 문서(docx/xlsx/pptx), JSON/XML, APK, 폰트(ttf/otf), 압축(zip/tar/gz). `*/*` 무차별 등록은 하지 않습니다.
+  - 파일명은 provider `DISPLAY_NAME` → URI 경로 순으로 얻고 확장자가 없으면 MIME 타입에서 보완합니다. 이름의 경로·제어·bidi 문자는 제거합니다.
+  - 압축 파일은 파일 관리자의 아카이브 브라우저로 바로 열립니다. APK·EPUB·Office처럼 ZIP 기반인 문서는 전용 뷰어가 우선합니다.
+  - URI 읽기 권한을 뷰어 액티비티까지 전달하고, 열 수 없는 파일·데이터 없음·권한 없음은 빈 화면 대신 안내 토스트 후 종료합니다. HTML 뷰어의 JS/네트워크 차단은 그대로 유지됩니다.
+- 단위 테스트 `ViewerKindTest`에 파일 연결 매핑 테스트 3건(MIME→확장자, 표시 이름 해석, 아카이브 라우팅)을 추가했습니다.
+
 ## [0.29.1] - 2027-01-03
 ### Security
 - **페어링 핸드셰이크 v3 — SAS 커밋먼트 (`security/LanCrypto`, `transfer/TransferSession`)**: 양쪽이 먼저 커밋먼트 H(역할‖공개키‖nonce)를 교환한 뒤에 키와 nonce를 공개하고, 역할·양쪽 nonce·기기 이름·핸드셰이크 버전을 길이 접두사 transcript로 묶어 SAS 코드와 HKDF salt를 유도합니다. v2에서는 보낸 쪽이 salt를 혼자 정할 수 있어 MITM이 SAS가 맞을 때까지 salt를 갈아 볼 수 있었는데, 이제 커밋먼트가 다르면 SAS 화면에 닿기 전에 중단합니다.
