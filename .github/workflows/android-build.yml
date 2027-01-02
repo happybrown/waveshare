@@ -23,16 +23,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
+      # Use the repo wrapper (gradle/wrapper pins the Gradle version) instead of a
+      # separately pinned system Gradle that can drift from it.
+      - name: Set up Gradle (wrapper)
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon
+        run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon
+
+      # R8/minify must not break only at release time: build the release variant
+      # (unsigned here; signing is the release workflow's job) on every PR.
+      - name: Build Release APK (R8 check, unsigned)
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
