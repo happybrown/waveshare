@@ -43,6 +43,7 @@ class UdpDiscoveryEngine(
     private val appContext = context.applicationContext
     private val selfId = UUID.randomUUID().toString()
     private val peersMap = ConcurrentHashMap<String, PeerDevice>()
+    private val beaconGuard = BeaconGuard()
     private val _peers = MutableStateFlow<List<PeerDevice>>(emptyList())
     val peers: StateFlow<List<PeerDevice>> = _peers.asStateFlow()
 
@@ -99,18 +100,24 @@ class UdpDiscoveryEngine(
                         // and cap the map so id-flooding cannot grow it without limit.
                         val id = json.optString("id").take(64)
                         val port = json.optInt("port", DEFAULT_TRANSFER_PORT)
+                        val sourceIp = packet.address.hostAddress ?: continue
+                        val nowMs = System.currentTimeMillis()
                         if (id.isNotEmpty() && id != selfId && port in 1024..65535 &&
-                            (peersMap.containsKey(id) || peersMap.size < MAX_PEERS)
+                            (peersMap.containsKey(id) || peersMap.size < MAX_PEERS) &&
+                            beaconGuard.tryAdmit(id, sourceIp, nowMs)
                         ) {
+                            val isNew = !peersMap.containsKey(id)
                             peersMap[id] = PeerDevice(
                                 deviceId = id,
                                 displayName = sanitizeLabel(json.optString("name", "Android")),
                                 model = sanitizeLabel(json.optString("model", "")),
-                                ipAddress = packet.address.hostAddress ?: continue,
+                                ipAddress = sourceIp,
                                 transferPort = port,
-                                lastSeenMs = System.currentTimeMillis()
+                                lastSeenMs = nowMs
                             )
-                            publishPeers()
+                            // Debounced: a beacon flood must not sort+publish per packet.
+                            // A brand-new peer still appears within the debounce window.
+                            if (isNew || beaconGuard.shouldPublish(nowMs)) publishPeers()
                         }
                     } catch (_: Exception) {
                         evictStalePeers()
