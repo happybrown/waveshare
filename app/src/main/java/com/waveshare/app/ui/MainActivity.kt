@@ -1055,11 +1055,16 @@ class MainActivity : AppCompatActivity() {
     private fun showIncomingPairDialog(prompt: PendingPairPrompt): Dialog {
         val req = prompt.request
         val mb = req.totalBytes / (1024.0 * 1024.0)
-        val dangerNote = if (req.files.any { it.isDangerous }) {
+        val dangerous = req.files.filter { it.isDangerous }
+        val dangerNote = if (dangerous.isNotEmpty()) {
             getString(R.string.dialog_pair_danger_note)
         } else ""
-        val fileSummary = req.files.take(5).joinToString("\n") { "• ${it.name}" } +
-            if (req.files.size > 5) getString(R.string.dialog_pair_more_files, req.files.size - 5) else ""
+        // Dangerous files first: with many files the first five used to hide an
+        // executable sitting further down the list.
+        val ordered = dangerous + req.files.filter { !it.isDangerous }
+        val fileSummary = ordered.take(5).joinToString("\n") {
+            if (it.isDangerous) "⚠ ${it.name}" else "• ${it.name}"
+        } + if (req.files.size > 5) getString(R.string.dialog_pair_more_files, req.files.size - 5) else ""
         val message = getString(
             R.string.dialog_pair_message,
             req.senderName,
