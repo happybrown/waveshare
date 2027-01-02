@@ -130,7 +130,8 @@ object OfficeText {
     /**
      * Shared strings bounded three ways: each string is cut at [MAX_CELL_CHARS], the
      * cumulative kept characters at [maxTotalChars], and entries past that budget are
-     * dropped (cells referencing them render blank). Returns the strings and whether
+     * dropped (cells referencing them render blank). The per-string cap is applied
+     * while joining an <si>'s <t> runs, not after. Returns the strings and whether
      * anything was cut, so the caller can show the truncation notice. Without the
      * cumulative cap a small sharedStrings.xml could still pin megabytes that every
      * referencing cell then multiplies into the sheet text.
@@ -148,19 +149,24 @@ object OfficeText {
                 cut = true
                 break
             }
-            val joined = t.findAll(m.groupValues[1])
-                .joinToString("") { unescape(it.groupValues[1]) }
-            val kept = when {
-                joined.length > MAX_CELL_CHARS -> {
+            // Join under the cap, run by run: one <si> can hold arbitrarily many
+            // <t> runs, so joining first and truncating after would still build
+            // the whole oversized string. Stop scanning runs once the cap is
+            // crossed; a run that exactly fills it is not a cut.
+            val cap = minOf(MAX_CELL_CHARS, room)
+            val joined = StringBuilder(minOf(cap, 8192))
+            for (run in t.findAll(m.groupValues[1])) {
+                val piece = unescape(run.groupValues[1])
+                if (piece.isEmpty()) continue
+                val remaining = cap - joined.length
+                if (piece.length > remaining) {
+                    if (remaining > 0) joined.append(piece, 0, remaining)
                     cut = true
-                    joined.substring(0, minOf(MAX_CELL_CHARS, room))
+                    break
                 }
-                joined.length > room -> {
-                    cut = true
-                    joined.substring(0, room)
-                }
-                else -> joined
+                joined.append(piece)
             }
+            val kept = joined.toString()
             out.add(kept)
             total += kept.length
         }

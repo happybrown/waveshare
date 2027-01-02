@@ -1060,4 +1060,61 @@ class TransferLoopbackTest {
         exec.shutdownNow()
         tempDir.deleteRecursively()
     }
+
+    @Test
+    fun overLongOwnDeviceNamesAreTruncatedAndTransferSucceeds() {
+        // Own names over the 512-byte transcript cap used to kill the session in
+        // buildTranscript (and the peer's HELLO name check): both sides must cut
+        // their own name to UTF-8 bytes before starting, consistently for the
+        // HELLO, the transcript and PAIR_REQ, so the SAS codes still match.
+        val longSender = "가".repeat(300) // 900 UTF-8 bytes
+        val longReceiver = "🐶".repeat(200) // 800 UTF-8 bytes, surrogate pairs
+        for (name in listOf(longSender, longReceiver)) {
+            val cut = TransferProtocol.ownNameField(name)
+            assertTrue(cut.toByteArray(Charsets.UTF_8).size <= LanCrypto.MAX_NAME_BYTES)
+            assertTrue(name.startsWith(cut))
+            assertFalse(cut.contains('\uFFFD'))
+            assertEquals(cut, String(cut.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+        }
+        assertEquals("Phone", TransferProtocol.ownNameField("Phone"))
+
+        val tempDir = Files.createTempDirectory("waveshare-longname-").toFile()
+        val payload = ByteArray(10_000) { i -> ((i * 13) and 0xFF).toByte() }
+        val sha = TransferProtocol.computeSha256(ByteArrayInputStream(payload))
+        val meta = FileItemMeta(name = "longname.bin", size = payload.size.toLong(), sha256 = sha)
+        val senderSas = AtomicReference("")
+        val receiverSas = AtomicReference("")
+
+        val serverSocket = ServerSocket(0)
+        val port = serverSocket.localPort
+        val exec = Executors.newSingleThreadExecutor()
+        val recvFuture: Future<Boolean> = exec.submit<Boolean> {
+            serverSocket.use { ss ->
+                TransferProtocol.handleIncomingConnection(
+                    socket = ss.accept(),
+                    receiverName = longReceiver,
+                    stagingDir = tempDir,
+                    onPairRequest = { req ->
+                        receiverSas.set(req.sasCode)
+                        true
+                    }
+                )
+            }
+        }
+
+        val sentOk = TransferProtocol.sendFiles(
+            host = "127.0.0.1",
+            port = port,
+            senderName = longSender,
+            files = listOf(meta to { ByteArrayInputStream(payload) }),
+            onSasReady = { sas -> senderSas.set(sas) }
+        )
+
+        assertTrue(sentOk)
+        assertTrue(recvFuture.get(10, TimeUnit.SECONDS))
+        exec.shutdownNow()
+        assertEquals(senderSas.get(), receiverSas.get())
+        assertArrayEquals(payload, File(tempDir, "longname.bin").readBytes())
+        tempDir.deleteRecursively()
+    }
 }

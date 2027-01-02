@@ -2578,8 +2578,22 @@ class FilesActivity : AppCompatActivity() {
      * Structure/count check between a SAF document tree and a local tree. File lengths must
      * match whenever the provider reports one (> 0); a reported 0 is treated as "unknown"
      * (the write-side byte count is verified separately during the copy).
+     *
+     * Child matching is bounded (see [LocalCopyGuard]): exact-name children are paired and
+     * confirmed first with no fallback search, and only renamed leftovers are matched
+     * loosely — files by length counts, folders by child-count bucket with a shared
+     * failed-candidate [budget]. Trying every same-size candidate recursively instead
+     * would re-scan look-alike subtrees combinatorially in a crowded folder. Recursion
+     * deeper than [LocalCopyGuard.MAX_VERIFY_DEPTH] fails the check (original kept)
+     * rather than risking a stack overflow on a pathological tree.
      */
-    private fun verifyDocLocalMatch(doc: DocumentFile, local: File): Boolean = runCatching {
+    private fun verifyDocLocalMatch(
+        doc: DocumentFile,
+        local: File,
+        depth: Int = 0,
+        budget: LocalCopyGuard.VerifyBudget = LocalCopyGuard.VerifyBudget()
+    ): Boolean = runCatching {
+        if (depth > LocalCopyGuard.MAX_VERIFY_DEPTH) return@runCatching false
         if (!local.exists() || doc.isDirectory != local.isDirectory) return@runCatching false
         if (!doc.isDirectory) {
             val docLength = doc.length()
@@ -2588,44 +2602,90 @@ class FilesActivity : AppCompatActivity() {
         val docChildren = doc.listFiles()
         val localChildren = local.listFiles() ?: return@runCatching false
         if (docChildren.size != localChildren.size) return@runCatching false
-        // Match children one-to-one, preferring the same name. A provider may rename what
-        // it creates (e.g. appending an extension for the MIME type), so a renamed child
-        // still counts when its structure/length match an unmatched counterpart.
-        val used = BooleanArray(localChildren.size)
-        docChildren.all { child ->
-            val candidates = localChildren.indices
-                .filter { !used[it] }
-                .sortedBy { if (localChildren[it].name == child.name) 0 else 1 }
-            val match = candidates.firstOrNull { verifyDocLocalMatch(child, localChildren[it]) }
-            if (match == null) false else { used[match] = true; true }
+        val pairing = LocalCopyGuard.pairExactNames(
+            docChildren.map { it.name },
+            localChildren.map { it.name }
+        )
+        // Exact-name pairs are final: a mismatch fails here, no other candidate is tried.
+        val exactMatch = pairing.pairs.all { (docIndex, localIndex) ->
+            verifyDocLocalMatch(docChildren[docIndex], localChildren[localIndex], depth + 1, budget)
+        }
+        if (!exactMatch) return@runCatching false
+        // Renamed leftovers only (a provider may append an extension for the MIME type):
+        // files match by length counts, folders by bounded candidate trials.
+        val remainingDocs = pairing.remainingSource.map { docChildren[it] }
+        val remainingLocals = pairing.remainingTarget.map { localChildren[it] }
+        val (docDirs, docFiles) = remainingDocs.partition { it.isDirectory }
+        val (localDirs, localFiles) = remainingLocals.partition { it.isDirectory }
+        if (docDirs.size != localDirs.size || docFiles.size != localFiles.size) {
+            return@runCatching false
+        }
+        LocalCopyGuard.renamedFilesMatch(
+            docFiles.map { it.length().takeIf { length -> length > 0L } },
+            localFiles.map { it.length() }
+        ) && LocalCopyGuard.matchRenamedDirectories(
+            docDirs,
+            localDirs,
+            sourceSignature = { it.listFiles().size },
+            // An unreadable local folder gets a signature nothing can match.
+            targetSignature = { it.listFiles()?.size ?: -1 },
+            budget = budget
+        ) { docDir, localDir ->
+            verifyDocLocalMatch(docDir, localDir, depth + 1, budget)
         }
     }.getOrDefault(false)
 
-    /** Structure/count check between two SAF document trees (lengths compared when reported). */
-    private fun verifyDocDocMatch(source: DocumentFile, target: DocumentFile): Boolean =
-        runCatching {
-            if (source.isDirectory != target.isDirectory) return@runCatching false
-            if (!source.isDirectory) {
-                val sourceLength = source.length()
-                val targetLength = target.length()
-                return@runCatching sourceLength <= 0L || targetLength <= 0L ||
-                    sourceLength == targetLength
-            }
-            val sourceChildren = source.listFiles()
-            val targetChildren = target.listFiles()
-            if (sourceChildren.size != targetChildren.size) return@runCatching false
-            // One-to-one matching, same name preferred (see verifyDocLocalMatch).
-            val used = BooleanArray(targetChildren.size)
-            sourceChildren.all { child ->
-                val candidates = targetChildren.indices
-                    .filter { !used[it] }
-                    .sortedBy { if (targetChildren[it].name == child.name) 0 else 1 }
-                val match = candidates.firstOrNull {
-                    verifyDocDocMatch(child, targetChildren[it])
-                }
-                if (match == null) false else { used[match] = true; true }
-            }
-        }.getOrDefault(false)
+    /**
+     * Structure/count check between two SAF document trees (lengths compared when
+     * reported), with the same bounded child matching as [verifyDocLocalMatch].
+     */
+    private fun verifyDocDocMatch(
+        source: DocumentFile,
+        target: DocumentFile,
+        depth: Int = 0,
+        budget: LocalCopyGuard.VerifyBudget = LocalCopyGuard.VerifyBudget()
+    ): Boolean = runCatching {
+        if (depth > LocalCopyGuard.MAX_VERIFY_DEPTH) return@runCatching false
+        if (source.isDirectory != target.isDirectory) return@runCatching false
+        if (!source.isDirectory) {
+            val sourceLength = source.length()
+            val targetLength = target.length()
+            return@runCatching sourceLength <= 0L || targetLength <= 0L ||
+                sourceLength == targetLength
+        }
+        val sourceChildren = source.listFiles()
+        val targetChildren = target.listFiles()
+        if (sourceChildren.size != targetChildren.size) return@runCatching false
+        val pairing = LocalCopyGuard.pairExactNames(
+            sourceChildren.map { it.name },
+            targetChildren.map { it.name }
+        )
+        val exactMatch = pairing.pairs.all { (sourceIndex, targetIndex) ->
+            verifyDocDocMatch(
+                sourceChildren[sourceIndex], targetChildren[targetIndex], depth + 1, budget
+            )
+        }
+        if (!exactMatch) return@runCatching false
+        val remainingSources = pairing.remainingSource.map { sourceChildren[it] }
+        val remainingTargets = pairing.remainingTarget.map { targetChildren[it] }
+        val (sourceDirs, sourceFiles) = remainingSources.partition { it.isDirectory }
+        val (targetDirs, targetFiles) = remainingTargets.partition { it.isDirectory }
+        if (sourceDirs.size != targetDirs.size || sourceFiles.size != targetFiles.size) {
+            return@runCatching false
+        }
+        LocalCopyGuard.renamedFilesMatch(
+            sourceFiles.map { it.length().takeIf { length -> length > 0L } },
+            targetFiles.map { it.length().takeIf { length -> length > 0L } }
+        ) && LocalCopyGuard.matchRenamedDirectories(
+            sourceDirs,
+            targetDirs,
+            sourceSignature = { it.listFiles().size },
+            targetSignature = { it.listFiles().size },
+            budget = budget
+        ) { sourceDir, targetDir ->
+            verifyDocDocMatch(sourceDir, targetDir, depth + 1, budget)
+        }
+    }.getOrDefault(false)
 
     /** Copies a raw filesystem file/folder into a SAF [destDir] (clipboard paste target). */
     private fun copyLocalInto(
@@ -3667,6 +3727,8 @@ class FilesActivity : AppCompatActivity() {
                             .put("deletedAt", System.currentTimeMillis())
                     )
                     if (!metaSaved) {
+                        // The original has not been touched yet, so discarding the copy
+                        // here cannot lose data.
                         removeTrashMeta(id)
                         target.deleteRecursively()
                         failedEntries += entry
@@ -3677,12 +3739,16 @@ class FilesActivity : AppCompatActivity() {
                     if (deleteErr == null) {
                         count++
                     } else {
-                        // Original is still there: roll the trash entry back so the same
-                        // file is not listed in both places.
-                        removeTrashMeta(id)
-                        target.deleteRecursively()
+                        // Do NOT roll back the trash copy/metadata here. Deleting a folder
+                        // can fail partway (some children already gone, then a refusal),
+                        // and there is no way to tell "nothing was deleted" from "half
+                        // was deleted" — discarding the verified trash copy in the second
+                        // case would destroy the only complete copy. Keeping it leaves a
+                        // recoverable duplicate listed in both places, which the user can
+                        // resolve by deleting either side; losing data is not recoverable.
                         failedEntries += entry
-                        failedReasons += "${entry.name}: $deleteErr"
+                        failedReasons += "${entry.name}: $deleteErr " +
+                            "(복사본은 휴지통에 보관했어요. 원본이 일부만 지워졌을 수 있어요.)"
                     }
                 }
                 count

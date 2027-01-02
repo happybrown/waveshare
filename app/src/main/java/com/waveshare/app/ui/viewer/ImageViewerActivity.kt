@@ -835,7 +835,15 @@ class ImageViewerActivity : AppCompatActivity() {
         applyExif(bmp, readExifOrientation(item, ViewerSource.resolveLocal(this, item)))
     }.getOrNull()
 
-    /** API 28+ fallback decoder for formats BitmapFactory rejects (HEIF, AVIF, ...). */
+    /**
+     * API 28+ fallback decoder for formats BitmapFactory rejects (HEIF, AVIF, ...).
+     *
+     * No [applyExif] here, unlike the BitmapFactory path: ImageDecoder already
+     * returns display-oriented pixels -- it applies the EXIF orientation for
+     * JPEG/WebP and the container irot/imir transform for HEIF/AVIF (whose EXIF
+     * Orientation tag, when present, merely repeats that same rotation).
+     * Applying the EXIF tag again would rotate portrait photos twice.
+     */
     private fun decodeWithImageDecoder(item: ViewerItem, maxDim: Int, budget: Long): Bitmap? {
         if (Build.VERSION.SDK_INT < 28) return null
         return runCatching {

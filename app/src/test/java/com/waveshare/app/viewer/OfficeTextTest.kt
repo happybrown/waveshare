@@ -211,4 +211,46 @@ class OfficeTextTest {
         assertTrue(out.length <= 20 + SafeRead.TRUNCATION_NOTICE.length)
         assertTrue(!out.contains("행 20"))
     }
+
+    @Test
+    fun xlsxSharedStringJoinIsCappedAcrossRuns() {
+        // One <si> split into many <t> runs: the cap must hold across the join
+        // (and stop at the run that crosses it), not only for a single huge run.
+        val runs = (1..100).joinToString("") { "<t>${"가".repeat(1_000)}</t>" }
+        val shared = OfficeText.sharedStrings(
+            "<sst><si>$runs</si><si><t>짧음</t></si></sst>"
+        )
+        assertEquals(OfficeText.MAX_CELL_CHARS, shared[0].length)
+        assertEquals("가".repeat(OfficeText.MAX_CELL_CHARS), shared[0])
+        // Cutting one string short must not drop the following entries.
+        assertEquals("짧음", shared[1])
+
+        // A run that crosses the cap mid-piece keeps only the fitting prefix.
+        val crossing = OfficeText.sharedStrings(
+            "<sst><si><t>${"가".repeat(OfficeText.MAX_CELL_CHARS - 10)}</t>" +
+                "<t>${"나".repeat(20)}</t><t>${"다".repeat(5_000)}</t></si></sst>"
+        )
+        assertEquals(
+            "가".repeat(OfficeText.MAX_CELL_CHARS - 10) + "나".repeat(10),
+            crossing[0]
+        )
+
+        // Runs summing to exactly the budget are not a cut: no truncation notice.
+        val exactRuns = "<t>${"라".repeat(60)}</t><t>${"마".repeat(40)}</t><t></t>"
+        val f = writeZip(
+            mapOf(
+                "xl/sharedStrings.xml" to "<sst><si>$exactRuns</si></sst>",
+                "xl/worksheets/sheet1.xml" to
+                    """<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"""
+            )
+        )
+        val out = OfficeText.extract(
+            "a.xlsx",
+            f,
+            maxEntryBytes = 100_000,
+            maxTotalBytes = 1_000_000,
+            maxTextChars = 100
+        )
+        assertEquals("라".repeat(60) + "마".repeat(40), out)
+    }
 }

@@ -296,6 +296,17 @@ object TransferProtocol {
         return name
     }
 
+    /**
+     * This device's announced name, cut to [LanCrypto.MAX_NAME_BYTES] UTF-8 bytes
+     * (never splitting a code point) before the session starts. The peer rejects
+     * a longer HELLO name and [LanCrypto.buildTranscript] requires the bound name
+     * to fit, so an over-long local name (user-renamed device) must be truncated
+     * once here and that same value used for the HELLO, the transcript and
+     * PAIR_REQ -- truncating only one of them would desync the SAS / name check.
+     */
+    internal fun ownNameField(name: String): String =
+        FrameCodec.truncateUtf8(name, LanCrypto.MAX_NAME_BYTES)
+
     fun sendFiles(
         host: String,
         port: Int,
@@ -314,6 +325,7 @@ object TransferProtocol {
         onConfirmSas: (receiverName: String, sasCode: String) -> Boolean = { _, _ -> true },
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
+        val ownName = ownNameField(senderName)
         require(files.isNotEmpty()) { "No files to send" }
         val safeChunkBytes = chunkBytes.coerceIn(4 * 1024, MAX_CHUNK_BYTES)
         val socket = Socket()
@@ -336,7 +348,7 @@ object TransferProtocol {
                     "commit",
                     encodeB64(LanCrypto.commitment(LanCrypto.ROLE_SENDER, ownKeys.public.encoded, ownNonce))
                 )
-                put("name", senderName)
+                put("name", ownName)
             })
 
             val peerCommitHello = readHello(input)
@@ -359,7 +371,7 @@ object TransferProtocol {
             ) { "Receiver key commitment mismatch; aborting handshake" }
 
             val transcript = LanCrypto.buildTranscript(
-                senderName = senderName,
+                senderName = ownName,
                 receiverName = peerName,
                 senderPublicKeyEncoded = ownKeys.public.encoded,
                 senderNonce = ownNonce,
@@ -401,7 +413,7 @@ object TransferProtocol {
                     })
                 }
                 val pairReq = JSONObject().apply {
-                    put("name", senderName)
+                    put("name", ownName)
                     put("totalBytes", grandTotal)
                     put("files", filesArr)
                 }
@@ -531,6 +543,7 @@ object TransferProtocol {
         /** How many newly received bytes between `.part.meta` writes (tests use a tiny value). */
         partMetaIntervalBytes: Long = PART_META_INTERVAL_BYTES
     ): Boolean {
+        val ownName = ownNameField(receiverName)
         if (!stagingDir.exists()) stagingDir.mkdirs()
         socket.tcpNoDelay = true
         socket.keepAlive = true
@@ -554,7 +567,7 @@ object TransferProtocol {
                     "commit",
                     encodeB64(LanCrypto.commitment(LanCrypto.ROLE_RECEIVER, ownKeys.public.encoded, ownNonce))
                 )
-                put("name", receiverName)
+                put("name", ownName)
             })
 
             // 2. Reveal phase: verify the sender's reveal against its commitment
@@ -574,7 +587,7 @@ object TransferProtocol {
 
             val transcript = LanCrypto.buildTranscript(
                 senderName = peerName,
-                receiverName = receiverName,
+                receiverName = ownName,
                 senderPublicKeyEncoded = peerPubBytes,
                 senderNonce = peerNonce,
                 receiverPublicKeyEncoded = ownKeys.public.encoded,

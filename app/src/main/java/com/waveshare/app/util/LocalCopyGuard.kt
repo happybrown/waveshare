@@ -16,6 +16,10 @@ import java.util.UUID
  *    the source all report failure, so callers must not delete the original;
  *  - SAF document-id mapping for the common ExternalStorageProvider ids, so SAF sources and
  *    targets get the same overlap check where the underlying path is knowable;
+ *  - bounded one-to-one child matching for SAF copy verification (exact names confirmed
+ *    first, renamed files matched by length counts, renamed folders tried only within a
+ *    small failed-candidate budget), so a folder full of same-size entries cannot turn
+ *    verification into a combinatorial search;
  *  - collision-free trash ids (UUID, regenerated while the target already exists).
  */
 object LocalCopyGuard {
@@ -187,6 +191,164 @@ object LocalCopyGuard {
     fun documentIdsOverlap(firstId: String?, secondId: String?): Boolean =
         SafUriRules.isSameOrDescendantId(firstId, secondId) ||
             SafUriRules.isSameOrDescendantId(secondId, firstId)
+
+    // ---- Bounded child matching for SAF copy verification ----
+    //
+    // A provider may rename what it creates (e.g. appending an extension for the MIME
+    // type), so verification cannot demand identical names everywhere. But trying every
+    // same-size candidate recursively is a combinatorial search: in a folder with many
+    // look-alike subtrees, each failed candidate re-scans a whole subtree, and nested
+    // folders multiply that work. The rules below keep verification linear-ish instead:
+    //  1. children whose names match exactly are paired up front (hash map, duplicates in
+    //     listing order) and confirmed as-is — no alternative candidate is ever tried for
+    //     them, so an exact-name mismatch fails the check instead of searching around it;
+    //  2. only the leftovers (renamed children) are matched loosely: files by length
+    //     counts in O(k), folders by a cheap signature bucket plus recursive verification
+    //     of at most [MAX_RENAMED_ATTEMPTS_PER_SOURCE] candidates each;
+    //  3. failed folder candidates share one budget for the whole verification
+    //     ([VerifyBudget]), because a failure is what re-scans a subtree wastefully — a
+    //     success consumes its target, so successful scans stay disjoint. Exhausting the
+    //     budget fails the check (the copy is "not verified", so callers keep the
+    //     original) rather than searching on;
+    //  4. recursion stops at [MAX_VERIFY_DEPTH], so a pathologically deep tree — or a
+    //     provider returning an ancestor as a child — cannot overflow the stack.
+
+    /** Deepest tree level copy verification recurses to; deeper fails the check safely. */
+    const val MAX_VERIFY_DEPTH = 256
+
+    /** Renamed-folder candidates tried for one source folder before giving up. */
+    const val MAX_RENAMED_ATTEMPTS_PER_SOURCE = 8
+
+    /** Failed renamed-folder candidates allowed across one whole verification. */
+    const val MAX_FAILED_RENAMED_CANDIDATES = 32
+
+    /**
+     * Shared budget of failed renamed-folder candidate trials for one verification.
+     * Each failure may have re-scanned a subtree, so bounding failures bounds the wasted
+     * work at O(budget × tree size) with a constant budget — i.e. linear in the tree.
+     */
+    class VerifyBudget(
+        private val maxFailedCandidates: Int = MAX_FAILED_RENAMED_CANDIDATES
+    ) {
+        private var failedCandidates = 0
+
+        /** Records one failed candidate trial; false when the budget is now exhausted. */
+        fun recordFailedCandidate(): Boolean {
+            failedCandidates++
+            return failedCandidates <= maxFailedCandidates
+        }
+    }
+
+    /** Exact-name child pairing: confirmed [pairs] plus the unmatched leftover indices. */
+    data class NamePairing(
+        val pairs: List<Pair<Int, Int>>,
+        val remainingSource: List<Int>,
+        val remainingTarget: List<Int>
+    )
+
+    /**
+     * Pairs source/target children whose names match exactly, in O(k) via a hash map.
+     * Duplicate names pair in listing order; a null name never pairs exactly (it is left
+     * for the renamed-child matching). Exact pairs are final — callers verify them as-is
+     * and fail on mismatch instead of trying other candidates.
+     */
+    fun pairExactNames(sourceNames: List<String?>, targetNames: List<String?>): NamePairing {
+        val targetQueues = HashMap<String, ArrayDeque<Int>>()
+        targetNames.forEachIndexed { index, name ->
+            if (name != null) targetQueues.getOrPut(name) { ArrayDeque() }.addLast(index)
+        }
+        val pairs = mutableListOf<Pair<Int, Int>>()
+        val remainingSource = mutableListOf<Int>()
+        val usedTarget = BooleanArray(targetNames.size)
+        sourceNames.forEachIndexed { index, name ->
+            val queue = name?.let { targetQueues[it] }
+            if (queue != null && queue.isNotEmpty()) {
+                val targetIndex = queue.removeFirst()
+                usedTarget[targetIndex] = true
+                pairs += index to targetIndex
+            } else {
+                remainingSource += index
+            }
+        }
+        val remainingTarget = targetNames.indices.filter { !usedTarget[it] }
+        return NamePairing(pairs, remainingSource, remainingTarget)
+    }
+
+    /**
+     * True when renamed files can be matched one-to-one by length, in O(k) via length
+     * counts. A null length means "provider did not report one" and matches any length;
+     * known lengths are matched first (exact target preferred over an unknown-length
+     * target), which is optimal: an unknown-length source can take whatever remains.
+     */
+    fun renamedFilesMatch(sourceLengths: List<Long?>, targetLengths: List<Long?>): Boolean {
+        if (sourceLengths.size != targetLengths.size) return false
+        val targetKnownCounts = HashMap<Long, Int>()
+        var targetUnknown = 0
+        for (length in targetLengths) {
+            if (length == null) targetUnknown++
+            else targetKnownCounts[length] = (targetKnownCounts[length] ?: 0) + 1
+        }
+        for (length in sourceLengths) {
+            if (length == null) continue // matched against whatever target remains
+            val exactCount = targetKnownCounts[length] ?: 0
+            when {
+                exactCount > 0 -> targetKnownCounts[length] = exactCount - 1
+                targetUnknown > 0 -> targetUnknown--
+                else -> return false
+            }
+        }
+        // Totals are equal and every known-length source consumed one target, so the
+        // remaining targets exactly cover the unknown-length sources.
+        return true
+    }
+
+    /**
+     * Matches renamed folders one-to-one with bounded candidate trials. Targets are
+     * bucketed by a cheap [targetSignature] (e.g. child count) computed once each, the
+     * most constrained sources (smallest bucket) go first, and each source tries at most
+     * [MAX_RENAMED_ATTEMPTS_PER_SOURCE] candidates from its bucket. A successful trial
+     * consumes its target; a failed trial is charged to [budget], and exhausting the
+     * budget fails the whole match instead of searching further. Giving up is always
+     * safe for callers: the copy counts as unverified and the original is kept.
+     */
+    fun <S, T> matchRenamedDirectories(
+        sources: List<S>,
+        targets: List<T>,
+        sourceSignature: (S) -> Int,
+        targetSignature: (T) -> Int,
+        budget: VerifyBudget,
+        verify: (S, T) -> Boolean
+    ): Boolean {
+        if (sources.size != targets.size) return false
+        if (sources.isEmpty()) return true
+        val buckets = HashMap<Int, java.util.LinkedList<T>>()
+        for (target in targets) {
+            buckets.getOrPut(targetSignature(target)) { java.util.LinkedList() }.add(target)
+        }
+        // Most constrained first: a source with few same-signature candidates should not
+        // lose its only match to a source that had many alternatives.
+        val orderedSources = sources
+            .map { source -> source to sourceSignature(source) }
+            .sortedBy { (_, signature) -> buckets[signature]?.size ?: 0 }
+        for ((source, signature) in orderedSources) {
+            val bucket = buckets[signature] ?: return false
+            var attempts = 0
+            var matched = false
+            val iterator = bucket.iterator()
+            while (iterator.hasNext() && attempts < MAX_RENAMED_ATTEMPTS_PER_SOURCE) {
+                val candidate = iterator.next()
+                attempts++
+                if (verify(source, candidate)) {
+                    iterator.remove()
+                    matched = true
+                    break
+                }
+                if (!budget.recordFailedCandidate()) return false
+            }
+            if (!matched) return false
+        }
+        return true
+    }
 
     /**
      * A fresh UUID id that [exists] does not already claim (an existing trash folder or a
