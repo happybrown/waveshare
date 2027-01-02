@@ -32,10 +32,14 @@ class StorageAdapter(private val context: Context) {
      */
     fun hasEnoughInternalSpace(requiredBytes: Long, safetyMarginBytes: Long = DEFAULT_SAFETY_MARGIN_BYTES): Boolean {
         return runCatching {
-            val stat = StatFs(context.filesDir.absolutePath)
-            hasEnoughSpaceForReceive(stat.availableBytes, requiredBytes, safetyMarginBytes)
+            hasEnoughSpaceForReceive(availableInternalBytes(), requiredBytes, safetyMarginBytes)
         }.getOrDefault(false)
     }
+
+    /** Free bytes on the staging (filesDir) volume; 0 when it cannot be read. */
+    fun availableInternalBytes(): Long = runCatching {
+        StatFs(context.filesDir.absolutePath).availableBytes
+    }.getOrDefault(0L)
 
     /**
      * Resolves a unique target filename inside a SAF folder according to collision policy.
@@ -78,7 +82,11 @@ class StorageAdapter(private val context: Context) {
         fun requiredSpaceForReceive(
             totalBytes: Long,
             safetyMarginBytes: Long = DEFAULT_SAFETY_MARGIN_BYTES
-        ): Long = if (totalBytes < 0L) Long.MAX_VALUE else totalBytes * 2 + safetyMarginBytes
+        ): Long = when {
+            totalBytes < 0L -> Long.MAX_VALUE
+            totalBytes > (Long.MAX_VALUE - safetyMarginBytes) / 2 -> Long.MAX_VALUE
+            else -> totalBytes * 2 + safetyMarginBytes
+        }
 
         /** Pure decision used by [hasEnoughInternalSpace]; unit-testable without a device. */
         fun hasEnoughSpaceForReceive(
