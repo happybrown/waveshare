@@ -37,8 +37,11 @@ object FilesBackPolicy {
         // Levels inside a screen always go up first, regardless of how the screen was opened.
         if (mode == FilesBackLocation.ZIP && zipPrefix.isNotEmpty()) return FilesBackAction.GO_UP
         if (mode == FilesBackLocation.BROWSE && stackSize > 1) return FilesBackAction.GO_UP
+        // Root-seeded categories (다운로드 · 내부 저장소) keep their root in the stack, so
+        // size 1 is already the top of that screen (back leaves it) and only deeper
+        // folders go up. Other categories push a folder only after one is tapped.
         if (mode == FilesBackLocation.CATEGORY && fsStackSize > 0 &&
-            !(category == "download" && fsStackSize == 1)
+            !(InternalStorage.isRootSeededCategory(category) && fsStackSize == 1)
         ) {
             return FilesBackAction.GO_UP
         }

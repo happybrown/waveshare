@@ -170,6 +170,76 @@
                             android:textColor="@color/ws_text_secondary"
                             android:textSize="11sp"
                             android:visibility="gone" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="14dp"
+                            android:background="@color/ws_divider" />
+
+                        <!-- 내부 저장소: browse every folder from the shared-storage root -->
+                        <LinearLayout
+                            android:id="@+id/rowInternalStorage"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_ripple_row"
+                            android:clickable="true"
+                            android:contentDescription="@string/main_internal_storage_cd"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:orientation="horizontal"
+                            android:paddingStart="6dp"
+                            android:paddingTop="8dp"
+                            android:paddingEnd="6dp"
+                            android:paddingBottom="8dp">
+
+                            <ImageView
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:background="@drawable/bg_icon_circle"
+                                android:backgroundTint="@color/ws_accent_soft"
+                                android:contentDescription="@null"
+                                android:importantForAccessibility="no"
+                                android:padding="8dp"
+                                android:scaleType="fitCenter"
+                                app:srcCompat="@drawable/ic_folder_open"
+                                app:tint="@color/ws_accent" />
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/main_internal_storage_title"
+                                    android:textAppearance="@style/TextAppearance.WaveShare.Body"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/txtInternalStorageSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="1dp"
+                                    android:fontFeatureSettings="tnum"
+                                    android:textAppearance="@style/TextAppearance.WaveShare.Caption" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:layout_marginStart="6dp"
+                                android:contentDescription="@null"
+                                android:importantForAccessibility="no"
+                                app:srcCompat="@drawable/ic_chevron_right"
+                                app:tint="@color/ws_text_muted" />
+                        </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
