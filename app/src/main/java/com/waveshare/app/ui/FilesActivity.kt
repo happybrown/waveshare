@@ -3672,9 +3672,9 @@ class FilesActivity : AppCompatActivity() {
                     // UUID id, regenerated while a trash folder or metadata entry already
                     // claims it, so a new item can never overwrite a previous one's data.
                     val knownIds = trashEntries().mapNotNull { it.trashId }.toSet()
-                    val id = LocalCopyGuard.newUniqueId { candidate ->
+                    val id = LocalCopyGuard.newUniqueId(exists = { candidate ->
                         candidate in knownIds || File(trashDir(), candidate).exists()
-                    }
+                    })
                     val target = File(trashDir(), id)
                     var copyError: String? = null
                     val copied = runCatching {
