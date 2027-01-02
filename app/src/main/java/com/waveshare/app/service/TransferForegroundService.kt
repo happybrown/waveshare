@@ -86,6 +86,11 @@ class TransferForegroundService : Service() {
     // cannot each pass the free-space check against the same free bytes.
     private val storageReservation = StorageReservation()
 
+    // Notification/StateFlow updates are throttled: progress arrives per chunk
+    // and reposting the notification that often floods the system UI on fast
+    // links. Terminal events are never throttled.
+    @Volatile private var lastProgressUiAtMs = 0L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -323,6 +328,9 @@ class TransferForegroundService : Service() {
     private fun handleProgress(progress: TransferProgress) {
         if (progress.active) {
             refreshWakeLock()
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastProgressUiAtMs < PROGRESS_UI_THROTTLE_MS) return
+            lastProgressUiAtMs = nowMs
             _progress.value = progress
             val pct = if (progress.totalBytes > 0) {
                 ((progress.transferredBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
@@ -516,6 +524,7 @@ class TransferForegroundService : Service() {
         const val KEY_DEVICE_ALIAS = "device_alias"
         const val KEY_BACKGROUND_ENABLED = "bg_enabled"
 
+        private const val PROGRESS_UI_THROTTLE_MS = 250L
         private const val ACTION_REFRESH_NAME = "com.waveshare.app.action.REFRESH_NAME"
         private const val CHANNEL_ID = "waveshare_transfer"
         private const val NOTIF_ID = 1001
