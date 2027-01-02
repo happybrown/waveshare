@@ -15,6 +15,17 @@ import org.jsoup.parser.Parser
  */
 object OfficeText {
 
+    // Structural caps: byte/char budgets do not stop a document built from
+    // hundreds of thousands of empty elements (empty <si></si> shared strings,
+    // one-character paragraphs), which would pile up list entries and regex
+    // work. Past these counts the rest is dropped with the truncation notice.
+    const val MAX_SHARED_STRINGS = 100_000
+    const val MAX_PARAGRAPHS = 50_000
+    const val MAX_SLIDES = 2_000
+    const val MAX_SHEETS = 256
+    const val MAX_ROWS = 100_000
+    const val MAX_CELLS = 500_000
+
     private val SLIDE_RE = Regex("ppt/slides/slide\\d+\\.xml")
     private val SHEET_RE = Regex("xl/worksheets/sheet\\d+\\.xml")
 
@@ -39,7 +50,12 @@ object OfficeText {
         val sb = StringBuilder()
         val para = Regex("<w:p[ >].*?</w:p>|<w:p/>", RegexOption.DOT_MATCHES_ALL)
         val textTag = Regex("<w:t[^>]*>(.*?)</w:t>", RegexOption.DOT_MATCHES_ALL)
+        var count = 0
         for (m in para.findAll(xml)) {
+            if (++count > MAX_PARAGRAPHS) {
+                sb.append(SafeRead.TRUNCATION_NOTICE)
+                break
+            }
             val line = textTag.findAll(m.value).joinToString("") { unescape(it.groupValues[1]) }
             if (line.isNotBlank()) sb.append(line).append('\n')
         }
@@ -101,6 +117,7 @@ object OfficeText {
         val slides = zip.entries().asSequence()
             .filter { SLIDE_RE.matches(it.name) }
             .sortedBy { e -> e.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+            .take(MAX_SLIDES + 1)
             .map { e ->
                 val res = readLimited(zip, e, maxEntryBytes, budget)
                 if (res == null) {
@@ -144,6 +161,10 @@ object OfficeText {
         var total = 0
         var cut = false
         for (m in si.findAll(xml)) {
+            if (out.size >= MAX_SHARED_STRINGS) {
+                cut = true
+                break
+            }
             val room = maxTotalChars - total
             if (room <= 0) {
                 cut = true
@@ -197,7 +218,10 @@ object OfficeText {
         val vRe = Regex("<v>(.*?)</v>", RegexOption.DOT_MATCHES_ALL)
         val tRe = Regex("<t[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
         var cutNotice = false
+        var rowCount = 0
+        var cellCount = 0
         for (rm in rowRe.findAll(xml)) {
+            if (++rowCount > MAX_ROWS) return sb.toString().trimEnd() to true
             // The row is assembled separately (itself bounded by the remaining budget)
             // because an all-blank row is skipped entirely.
             val rowBudget = maxChars - sb.length
@@ -208,6 +232,10 @@ object OfficeText {
             var cellCut = false
             var budgetCut = false
             for (cm in cellRe.findAll(rm.groupValues[1])) {
+                if (++cellCount > MAX_CELLS) {
+                    budgetCut = true
+                    break
+                }
                 val attrs = cm.groupValues[1]
                 val inner = cm.groupValues[2]
                 val raw = when (typeRe.find(attrs)?.groupValues?.get(1)) {
@@ -280,7 +308,9 @@ object OfficeText {
         val sheets = zip.entries().asSequence()
             .filter { SHEET_RE.matches(it.name) }
             .sortedBy { e -> e.name.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+            .take(MAX_SHEETS + 1)
             .toList()
+        if (sheets.size > MAX_SHEETS) dropped = true
         if (sheets.isEmpty()) return@use null
         val sb = StringBuilder()
         for ((i, e) in sheets.withIndex()) {
