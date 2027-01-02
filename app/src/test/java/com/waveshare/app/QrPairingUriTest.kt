@@ -48,7 +48,7 @@ class QrPairingUriTest {
 
     @Test
     fun fullIpv6AndBracketedIpAccepted() {
-        assertEquals("2001:db8::8a2e:370:7334", valid(QrPairingUri.encode("2001:db8::8a2e:370:7334", 48556))!!.host)
+        assertEquals("fd00::8a2e:370:7334", valid(QrPairingUri.encode("fd00::8a2e:370:7334", 48556))!!.host)
         // Bracketed form (the way an address is typed / copied) is tolerated in the ip field.
         val bracketed = "waveshare://pair?v=1&ip=%5Bfe80::1%5D&port=48556"
         assertEquals("fe80::1", valid(bracketed)!!.host)
@@ -143,7 +143,7 @@ class QrPairingUriTest {
     @Test
     fun longIpv6HostAndEmojiNameRoundTrip() {
         val emoji = "\uD83D\uDCF1"
-        val host = "2001:db8:85a3::8a2e:370:7334"
+        val host = "fd12:3456:85a3::8a2e:370:7334"
         val link = QrPairingUri.encode(host, 65535, emoji.repeat(40))
         assertTrue("link was ${link.length} chars", link.length <= QrPairingUri.MAX_URI_LENGTH)
         val target = valid(link)!!
@@ -215,7 +215,7 @@ class QrPairingUriTest {
         assertEquals(QrReject.INVALID_PORT, reject("waveshare://pair?v=1&ip=192.168.0.12&port="))
         assertEquals(QrReject.INVALID_PORT, reject("waveshare://pair?v=1&ip=192.168.0.12&port=%2B48556"))
         // Boundaries that are valid.
-        assertEquals(1, valid("waveshare://pair?v=1&ip=192.168.0.12&port=1")!!.port)
+        assertEquals(1024, valid("waveshare://pair?v=1&ip=192.168.0.12&port=1024")!!.port)
         assertEquals(65535, valid("waveshare://pair?v=1&ip=192.168.0.12&port=65535")!!.port)
     }
 
@@ -322,5 +322,20 @@ class QrPairingUriTest {
         assertEquals(QrReject.INVALID_HOST, reject("[fe80::1"))
         assertEquals(QrReject.INVALID_HOST, reject("router.local:48556"))
         assertEquals(QrReject.INVALID_HOST, reject("192.168.000.12"))
+    }
+
+    @Test
+    fun publicLoopbackAndPrivilegedPortRejected() {
+        // A QR code is untrusted: it must not dial public IPs, loopback, or
+        // privileged service ports and leak the device name in a HELLO.
+        assertEquals(QrReject.INVALID_HOST, reject("waveshare://pair?v=1&ip=8.8.8.8&port=48556"))
+        assertEquals(QrReject.INVALID_HOST, reject("waveshare://pair?v=1&ip=127.0.0.1&port=48556"))
+        assertEquals(QrReject.INVALID_HOST, reject("waveshare://pair?v=1&ip=2001:db8::1&port=48556"))
+        assertEquals(QrReject.INVALID_HOST, reject("8.8.8.8:48556"))
+        assertEquals(QrReject.INVALID_PORT, reject("waveshare://pair?v=1&ip=192.168.0.12&port=80"))
+        assertEquals(QrReject.INVALID_PORT, reject("192.168.0.12:22"))
+        // Private ranges still work.
+        assertEquals("172.16.0.9", valid("172.16.0.9:48556")!!.host)
+        assertEquals("169.254.1.2", valid("169.254.1.2")!!.host)
     }
 }
