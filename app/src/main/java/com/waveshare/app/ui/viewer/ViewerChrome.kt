@@ -76,8 +76,8 @@ internal object ViewerChrome {
 
     /** The bottom action bar; buttons added through [text] / [icon] share size, colour and ripple. */
     class BottomBar internal constructor(val view: LinearLayout, private val context: Context) {
-        fun text(label: String, onClick: () -> Unit): TextView {
-            val button = TextView(context).apply {
+        private fun textButton(label: String, onClick: () -> Unit): TextView =
+            TextView(context).apply {
                 text = label
                 setTextColor(TEXT_PRIMARY)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -94,6 +94,9 @@ internal object ViewerChrome {
                 background = ripple(context, borderless = true)
                 setOnClickListener { onClick() }
             }
+
+        fun text(label: String, onClick: () -> Unit): TextView {
+            val button = textButton(label, onClick)
             view.addView(button, LinearLayout.LayoutParams(WRAP, px(context, TOUCH_TARGET_DP)))
             return button
         }
@@ -101,6 +104,20 @@ internal object ViewerChrome {
         fun icon(iconRes: Int, contentDesc: String, onClick: () -> Unit): ImageView {
             val button = iconButton(context, iconRes, contentDesc, onClick)
             view.addView(button, LinearLayout.LayoutParams(px(context, TOUCH_TARGET_DP), px(context, TOUCH_TARGET_DP)))
+            return button
+        }
+
+        /** Text action that takes an equal share of the row width (5 actions fit 360dp). */
+        fun weightedText(label: String, onClick: () -> Unit): TextView {
+            val button = textButton(label, onClick)
+            view.addView(button, LinearLayout.LayoutParams(0, px(context, TOUCH_TARGET_DP), 1f))
+            return button
+        }
+
+        /** Icon action that takes an equal share of the row width. */
+        fun weightedIcon(iconRes: Int, contentDesc: String, onClick: () -> Unit): ImageView {
+            val button = iconButton(context, iconRes, contentDesc, onClick)
+            view.addView(button, LinearLayout.LayoutParams(0, px(context, TOUCH_TARGET_DP), 1f))
             return button
         }
     }
@@ -181,6 +198,20 @@ internal object ViewerChrome {
             }
         }
         return BottomBar(bar, context)
+    }
+
+    /**
+     * A bare horizontal action row without its own background, for callers that stack it under
+     * another row inside one scrimmed container (e.g. the video seek row + action row).
+     */
+    fun actionsRow(context: Context): BottomBar {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = px(context, BOTTOM_BAR_HEIGHT_DP)
+            setPadding(px(context, 4), 0, px(context, 4), 0)
+        }
+        return BottomBar(row, context)
     }
 
     /** Rounded translucent pill used for counters and page positions. */
