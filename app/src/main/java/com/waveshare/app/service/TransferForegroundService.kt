@@ -235,6 +235,11 @@ class TransferForegroundService : Service() {
                 accepted
             },
             onCommitFile = { stagedFile, safeName, mimeType ->
+              // Serialize commits: SAF target-name resolution is check-then-act, so
+              // two sessions finishing the same name together could pick one
+              // destination and overwrite each other. Commits are short (a copy at
+              // most); receiving itself stays parallel.
+              synchronized(COMMIT_LOCK) {
                 val treeUri = savedTreeUri()
                 val committedToSaf = treeUri != null && commitToSaf(treeUri, stagedFile, safeName, mimeType)
                 if (!committedToSaf) {
@@ -256,6 +261,7 @@ class TransferForegroundService : Service() {
                     }
                 }
                 !committedToSaf && treeUri != null
+              }
             },
             onFileCommitted = { file, fellBack, peerName ->
                 val notice = if (fellBack) {
@@ -492,6 +498,9 @@ class TransferForegroundService : Service() {
     }
 
     companion object {
+        /** Serializes final commits across concurrent receive sessions. */
+        private val COMMIT_LOCK = Any()
+
         const val PREFS_NAME = "waveshare"
         const val KEY_FOLDER_URI = "folder_uri"
         const val KEY_DEVICE_ALIAS = "device_alias"

@@ -156,6 +156,23 @@ object TransferProtocol {
 
     internal fun partMetaFile(partFile: File): File = File(partFile.parentFile, "${partFile.name}.meta")
 
+    // Canonical `.part` files currently being written by a receive session. Two
+    // sessions receiving the same name+SHA would otherwise truncate/append the
+    // same `.part` and corrupt each other (and a failure would delete the other
+    // session's partial). The first session claims the canonical name — keeping
+    // resume across retries — and a concurrent duplicate stages into a
+    // session-unique `.part` instead of waiting (the sender's IO timeout would
+    // kill a queued session) or sharing the file.
+    private val claimedPartFiles: MutableSet<String> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    internal fun claimPartFile(partFile: File): Boolean =
+        claimedPartFiles.add(partFile.absolutePath)
+
+    internal fun releasePartFile(partFile: File) {
+        claimedPartFiles.remove(partFile.absolutePath)
+    }
+
     private fun writePartMeta(partFile: File, expectedSha256: String, prefixLen: Long, prefixSha256: String) {
         runCatching {
             val json = JSONObject().apply {
@@ -656,6 +673,8 @@ object TransferProtocol {
                 // 4. Receive each file strictly matching approved PAIR_REQ entry
                 var totalReceived = 0L
                 val startedAt = System.currentTimeMillis()
+                var claimedPart: File? = null
+                try {
                 for (expectedMeta in approvedFiles) {
                     val (metaType, metaPayload) = readEncrypted(input, cipher)
                     require(metaType == FrameCodec.TYPE_FILE_META) { "Expected FILE_META" }
@@ -668,7 +687,21 @@ object TransferProtocol {
                         "FILE_META does not match approved PAIR_REQ entry"
                     }
 
-                    val partFile = File(stagingDir, partFileName(safeName, expectedSha))
+                    val canonicalPart = File(stagingDir, partFileName(safeName, expectedSha))
+                    // Claim the canonical (resumable) `.part`; a concurrent session
+                    // receiving the same file stages into its own unique `.part`
+                    // (no resume for that duplicate, but no corruption either).
+                    val partFile = if (claimPartFile(canonicalPart)) {
+                        claimedPart = canonicalPart
+                        canonicalPart
+                    } else {
+                        File(
+                            stagingDir,
+                            partFileName(safeName, expectedSha)
+                                .removeSuffix(".part") +
+                                "." + java.util.UUID.randomUUID() + ".part"
+                        )
+                    }
                     val resumeOffset = when {
                         partFile.exists() && partFile.length() == fileSize -> {
                             val cachedSha = runCatching { FileInputStream(partFile).use { computeSha256(it) } }.getOrNull()
@@ -826,6 +859,11 @@ object TransferProtocol {
                         FrameCodec.TYPE_FILE_ACK,
                         JSONObject().put("ok", true).put("sha256", actualSha).toString().toByteArray(Charsets.UTF_8)
                     )
+                    claimedPart?.let { releasePartFile(it) }
+                    claimedPart = null
+                }
+                } finally {
+                    claimedPart?.let { releasePartFile(it) }
                 }
 
                 runCatching { readEncrypted(input, cipher) }
@@ -835,19 +873,16 @@ object TransferProtocol {
         }
     }
 
-    internal fun uniqueFile(dir: File, safeName: String): File {
-        var candidate = File(dir, safeName)
-        if (!candidate.exists()) return candidate
-        val dot = safeName.lastIndexOf('.')
-        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
-        val ext = if (dot > 0) safeName.substring(dot) else ""
-        var i = 1
-        while (candidate.exists() && i < 999) {
-            candidate = File(dir, "$stem ($i)$ext")
-            i++
-        }
-        return candidate
-    }
+    /**
+     * Atomically reserves the destination name (creating an empty placeholder) so
+     * concurrent commits of the same name cannot both pick it and overwrite each
+     * other. Throws when every candidate up to (998) is taken instead of returning
+     * an existing file to clobber; the commit caller reports that as a save failure
+     * and the verified `.part` stays staged.
+     */
+    internal fun uniqueFile(dir: File, safeName: String): File =
+        com.waveshare.app.util.LocalCopyGuard.reserveUniqueFile(dir, safeName)
+            ?: throw IllegalStateException("No free destination name for $safeName")
 }
 
 class TransferServer(

@@ -363,4 +363,49 @@ object LocalCopyGuard {
         while (exists(id)) id = generate()
         return id
     }
+
+    /** Deepest folder level a recursive copy/compress/delete walks before refusing. */
+    const val MAX_COPY_DEPTH = 64
+
+    /** Most items one recursive copy/compress operation touches before refusing. */
+    const val MAX_COPY_ITEMS = 100_000
+
+    /**
+     * Shared item/depth budget for one recursive operation. Providers with opaque
+     * document ids (Google Drive etc.) cannot be overlap-checked by path, so a folder
+     * pasted into its own descendant would otherwise be rediscovered forever; the
+     * budget turns that into a bounded failure with the original untouched. A normal
+     * deep tree (depth <= [MAX_COPY_DEPTH]) is unaffected.
+     */
+    class CopyBudget(
+        private val maxItems: Int = MAX_COPY_ITEMS,
+        private val maxDepth: Int = MAX_COPY_DEPTH
+    ) {
+        private var items = 0
+
+        /** Records one item at [depth]; false when depth or item budget is exhausted. */
+        fun tryEnter(depth: Int): Boolean {
+            if (depth > maxDepth) return false
+            items++
+            return items <= maxItems
+        }
+    }
+
+    /**
+     * Atomically reserves a fresh file in [dir] named [safeName] (or `name (1).ext`,
+     * `name (2).ext`, ...), creating it empty so a concurrent session cannot pick the
+     * same destination. Returns null when every candidate up to (998) is taken —
+     * never an existing file, which the caller would then overwrite.
+     */
+    fun reserveUniqueFile(dir: File, safeName: String): File? {
+        val dot = safeName.lastIndexOf('.')
+        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+        for (i in 0 until 999) {
+            val candidate = if (i == 0) File(dir, safeName) else File(dir, "$stem ($i)$ext")
+            val created = runCatching { candidate.createNewFile() }.getOrDefault(false)
+            if (created) return candidate
+        }
+        return null
+    }
 }

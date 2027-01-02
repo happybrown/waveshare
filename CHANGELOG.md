@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.1] - 2027-01-03
+### Fixed
+- **동시 세션 파일 충돌 (`transfer/TransferSession`, `service/TransferForegroundService`, `util/LocalCopyGuard`)**: 같은 이름+같은 SHA를 두 세션이 동시에 받으면 동일 `.part`를 서로 깨뜨리던 문제를 고쳤습니다. 첫 세션이 재개용 정식 `.part`를 점유하고 동시 중복은 세션 고유 `.part`에 받습니다(재전송 재개는 그대로). 최종 커밋 이름은 빈 파일 생성으로 원자적으로 예약하고, 이름이 (998)까지 차면 기존 파일을 덮어쓰는 대신 저장 실패로 처리합니다. SAF 커밋은 세션 간 직렬화합니다.
+- **아카이브 항목 "다른 앱으로 열기" 크래시 (`ui/FilesActivity`, `res/xml/file_paths.xml`)**: `archive-preview` 캐시 경로를 FileProvider에 등록하고, URI 발급 실패 시 크래시 대신 안내 토스트를 띄웁니다.
+- **SAF 재귀·덮어쓰기 데이터 손실 (`ui/FilesActivity`, `util/LocalCopyGuard`)**: 복사·압축 재귀에 깊이 64·항목 10만 예산과 조상 검사를 넣어 불투명 document ID 제공자(Google Drive 등)에서 자기 하위 폴더 붙여넣기가 무한 재귀하지 않게 했습니다. 덮어쓰기는 임시 이름에 먼저 복사·검증한 뒤 교체하므로 실패해도 기존 파일(매핑 불가한 원본 포함)이 남습니다.
+- **추출 스테이징·롤백 (`ui/FilesActivity`)**: 추출 항목을 임시 파일에 먼저 쓰고 교체하며, 선언 총량·여유 공간을 추출 전에 확인하고, 실패·취소 시 이번 추출이 새로 만든 파일을 롤백합니다.
+- 단위 테스트 `LocalCopyGuardTest`에 원자적 이름 예약·이름 소진·복사 예산 테스트 3건을 추가했습니다.
+
 ## [0.30.0] - 2027-01-03
 ### Added
 - **파일 연결 (file association, `ui/OpenFileActivity`, `viewer/ViewerKind`)**: 다른 앱(파일앱·메신저·다운로드 등)에서 파일을 열 때 WaveShare를 선택할 수 있습니다. `VIEW` 인텐트 필터에 내장 뷰어가 실제로 지원하는 형식만 등록했습니다 — 이미지·동영상·음악·텍스트(`image/*`·`video/*`·`audio/*`·`text/*`), PDF, EPUB, Office 문서(docx/xlsx/pptx), JSON/XML, APK, 폰트(ttf/otf), 압축(zip/tar/gz). `*/*` 무차별 등록은 하지 않습니다.

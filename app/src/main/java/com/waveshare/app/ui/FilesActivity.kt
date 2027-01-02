@@ -2362,21 +2362,34 @@ class FilesActivity : AppCompatActivity() {
                 if (sourceFile != null && LocalCopyGuard.overlaps(sourceFile, target)) {
                     return@runCatching false
                 }
-                if (policy == ConflictPolicy.OVERWRITE && target.exists() &&
-                    !target.deleteRecursively()
-                ) {
-                    return@runCatching false
+                // Overwrite via staging: copy beside the target first and swap only
+                // after a verified copy, so a failed copy leaves the existing file
+                // (which may be the unmapped SAF source itself) intact instead of
+                // deleting it first and losing both.
+                val staging = if (policy == ConflictPolicy.OVERWRITE && target.exists()) {
+                    File(destDir, ".waveshare-staging-" + java.util.UUID.randomUUID())
+                } else {
+                    null
                 }
-                if (srcLocal != null) {
-                    // copyLocalToFile only reports success for a verified copy, so the cut
-                    // source is deleted only once the copy is known complete.
-                    val done = copyLocalToFile(srcLocal, target)
-                    if (done && cut) runCatching { srcLocal.deleteRecursively() }
-                    done
+                val copyTarget = staging ?: target
+                val done = if (srcLocal != null) {
+                    copyLocalToFile(srcLocal, copyTarget)
                 } else {
                     val doc = docFrom(entry.uri) ?: return@runCatching false
-                    copyDocToFile(doc, target)
+                    copyDocToFile(doc, copyTarget)
                 }
+                if (!done) {
+                    staging?.let { runCatching { it.deleteRecursively() } }
+                    return@runCatching false
+                }
+                if (staging != null && !swapStagedIntoPlace(staging, target)) {
+                    runCatching { staging.deleteRecursively() }
+                    return@runCatching false
+                }
+                if (done && cut && srcLocal != null) {
+                    runCatching { srcLocal.deleteRecursively() }
+                }
+                done
             }.getOrDefault(false)
             if (copied) {
                 ok++
@@ -2384,6 +2397,53 @@ class FilesActivity : AppCompatActivity() {
             }
         }
         return ok
+    }
+
+    /**
+     * Swaps a verified staging copy onto [target]: the old target moves to a backup
+     * name first and is restored if the staging rename fails, so the target is never
+     * simply deleted before its replacement is in place.
+     */
+    private fun swapStagedIntoPlace(staging: File, target: File): Boolean {
+        if (!target.exists()) return staging.renameTo(target)
+        val backup = File(
+            target.parentFile,
+            ".waveshare-backup-" + java.util.UUID.randomUUID()
+        )
+        if (!target.renameTo(backup)) return false
+        if (!staging.renameTo(target)) {
+            runCatching { backup.renameTo(target) }
+            return false
+        }
+        runCatching { backup.deleteRecursively() }
+        return true
+    }
+
+    /**
+     * SAF overwrite via staging: [copy] writes under a temporary name in [destDir]
+     * and only a verified copy replaces the existing [name]. A failed copy leaves
+     * the existing document untouched (it may be the source itself when the
+     * provider's ids cannot be mapped to a local path for the overlap check).
+     */
+    private fun safStagingSwap(
+        destDir: DocumentFile,
+        name: String,
+        copy: (String) -> Boolean
+    ): Boolean {
+        val stagingName = ".waveshare-staging-" + java.util.UUID.randomUUID()
+        if (!copy(stagingName)) {
+            destDir.findFile(stagingName)?.let { deleteRecursive(it) }
+            return false
+        }
+        val existing = destDir.findFile(name)
+        if (existing != null && !deleteRecursive(existing)) {
+            destDir.findFile(stagingName)?.let { deleteRecursive(it) }
+            return false
+        }
+        val staged = destDir.findFile(stagingName) ?: return false
+        if (staged.renameTo(name)) return true
+        deleteRecursive(staged)
+        return false
     }
 
     private fun promptRename(entry: Entry) {
@@ -2718,13 +2778,24 @@ class FilesActivity : AppCompatActivity() {
         destDir: DocumentFile,
         displayName: String,
         policy: ConflictPolicy,
-        verify: Boolean
+        verify: Boolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet()
     ): Boolean {
+        if (!budget.tryEnter(depth)) return false
+        val self = LocalCopyGuard.canonicalPath(src)
+        if (self in ancestors) return false
         val name = resolveConflictName(existingNames(destDir), displayName, policy) ?: return false
         // Never let an overwrite delete (or a copy write into) the source itself.
         if (safTargetOverlapsLocal(src, destDir, name)) return false
-        if (policy == ConflictPolicy.OVERWRITE) {
-            destDir.findFile(name)?.let { if (!deleteRecursive(it)) return false }
+        if (policy == ConflictPolicy.OVERWRITE && destDir.findFile(name) != null) {
+            return safStagingSwap(destDir, name) { stagingName ->
+                copyLocalInto(
+                    src, destDir, stagingName, ConflictPolicy.RENAME,
+                    verify, depth, budget, ancestors
+                )
+            }
         }
         if (!src.exists()) return false
         return if (src.isDirectory) {
@@ -2735,7 +2806,7 @@ class FilesActivity : AppCompatActivity() {
             val children = src.listFiles() ?: return false
             val newDir = destDir.createDirectory(name) ?: return false
             children.all { child ->
-                copyLocalInto(child, newDir, child.name, policy, verify = false)
+                copyLocalInto(child, newDir, child.name, policy, verify = false, depth + 1, budget, ancestors + self)
             } && (!verify || verifyDocLocalMatch(newDir, src))
         } else {
             val newFile = destDir.createFile(
@@ -3098,18 +3169,28 @@ class FilesActivity : AppCompatActivity() {
 
     private fun countCompressItems(docs: List<Entry>): Int {
         var count = 0
-        fun walkFile(file: File) {
+        // Bounded walk: an opaque-id provider (or symlink cycle) must not make
+        // counting recurse forever; addToZip enforces the same budget for real.
+        fun walkFile(file: File, depth: Int, ancestors: Set<String>) {
+            if (depth > LocalCopyGuard.MAX_COPY_DEPTH || count > LocalCopyGuard.MAX_COPY_ITEMS) return
             count++
-            if (file.isDirectory) file.listFiles()?.forEach { walkFile(it) }
+            val self = LocalCopyGuard.canonicalPath(file)
+            if (file.isDirectory && self !in ancestors) {
+                file.listFiles()?.forEach { walkFile(it, depth + 1, ancestors + self) }
+            }
         }
-        fun walkDoc(doc: DocumentFile) {
+        fun walkDoc(doc: DocumentFile, depth: Int, ancestors: Set<String>) {
+            if (depth > LocalCopyGuard.MAX_COPY_DEPTH || count > LocalCopyGuard.MAX_COPY_ITEMS) return
             count++
-            if (doc.isDirectory) doc.listFiles().forEach { walkDoc(it) }
+            val self = doc.uri.toString()
+            if (doc.isDirectory && self !in ancestors) {
+                doc.listFiles().forEach { walkDoc(it, depth + 1, ancestors + self) }
+            }
         }
         for (entry in docs) {
             val local = fileOf(entry)
-            if (local != null) walkFile(local)
-            else docFrom(entry.uri)?.let { walkDoc(it) }
+            if (local != null) walkFile(local, 0, emptySet())
+            else docFrom(entry.uri)?.let { walkDoc(it, 0, emptySet()) }
         }
         return count.coerceAtLeast(1)
     }
@@ -3125,16 +3206,26 @@ class FilesActivity : AppCompatActivity() {
         file: File,
         path: String,
         cancelled: AtomicBoolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet(),
         onItem: () -> Unit
     ): Int {
         checkCancelled(cancelled)
+        if (!budget.tryEnter(depth)) {
+            throw IllegalStateException("폴더가 너무 깊거나 항목이 너무 많아 압축을 중단했어요")
+        }
+        val self = LocalCopyGuard.canonicalPath(file)
+        if (self in ancestors) {
+            throw IllegalStateException("폴더가 자기 자신을 포함해 압축을 중단했어요")
+        }
         var count = 1
         if (file.isDirectory) {
             zip.putNextEntry(ZipEntry("$path/").apply { time = file.lastModified() })
             zip.closeEntry()
             onItem()
             file.listFiles()?.forEach { child ->
-                count += addFileToZip(zip, child, "$path/${child.name}", cancelled, onItem)
+                count += addFileToZip(zip, child, "$path/${child.name}", cancelled, depth + 1, budget, ancestors + self, onItem)
             }
         } else {
             zip.putNextEntry(ZipEntry(path).apply { time = file.lastModified() })
@@ -3158,16 +3249,26 @@ class FilesActivity : AppCompatActivity() {
         doc: DocumentFile,
         path: String,
         cancelled: AtomicBoolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet(),
         onItem: () -> Unit
     ): Int {
         checkCancelled(cancelled)
+        if (!budget.tryEnter(depth)) {
+            throw IllegalStateException("폴더가 너무 깊거나 항목이 너무 많아 압축을 중단했어요")
+        }
+        val self = doc.uri.toString()
+        if (self in ancestors) {
+            throw IllegalStateException("폴더가 자기 자신을 포함해 압축을 중단했어요")
+        }
         var count = 1
         if (doc.isDirectory) {
             zip.putNextEntry(ZipEntry("$path/").apply { time = doc.lastModified() })
             zip.closeEntry()
             onItem()
             for (child in doc.listFiles()) {
-                count += addToZip(zip, child, "$path/${child.name ?: "file"}", cancelled, onItem)
+                count += addToZip(zip, child, "$path/${child.name ?: "file"}", cancelled, depth + 1, budget, ancestors + self, onItem)
             }
         } else {
             zip.putNextEntry(ZipEntry(path).apply { time = doc.lastModified() })
@@ -3282,14 +3383,33 @@ class FilesActivity : AppCompatActivity() {
         progress: (Int, Int) -> Unit,
         cancelled: AtomicBoolean
     ): Int {
-        val total = archiveItems(pending.source).count { info ->
+        val items = archiveItems(pending.source).filter { info ->
             !info.isDirectory &&
                 (pending.selectedPaths == null ||
                     ArchiveFormats.matchesSelection(info.path, pending.selectedPaths))
-        }.coerceAtLeast(1)
+        }
+        val total = items.size.coerceAtLeast(1)
+        // Pre-flight: declared total vs the ZIP-bomb cap and (for a local
+        // destination) the volume's free space, before writing anything.
+        val declaredBytes = items.sumOf { it.size.coerceAtLeast(0L) }
+        if (declaredBytes > MAX_ZIP_TOTAL_BYTES) {
+            throw IllegalStateException(getString(R.string.files_zip_too_large))
+        }
+        if (destFs != null && declaredBytes > 0L) {
+            val usable = runCatching { destFs.usableSpace }.getOrDefault(Long.MAX_VALUE)
+            if (usable in 1 until declaredBytes) {
+                throw IllegalStateException("저장 공간이 부족해 추출을 중단했어요")
+            }
+        }
         var done = 0
         var count = 0
         var totalBytes = 0L
+        // Files this extraction created new; rolled back on failure so a partial
+        // extract does not masquerade as a complete one. Overwritten files were
+        // swapped in from staging only once fully written.
+        val createdFiles = mutableListOf<File>()
+        val createdDocs = mutableListOf<DocumentFile>()
+        try {
         iterateArchive(pending.source) { info, read ->
             checkCancelled(cancelled)
             val selected = pending.selectedPaths
@@ -3304,7 +3424,9 @@ class FilesActivity : AppCompatActivity() {
                 return@iterateArchive
             }
             val written = writeExtractedFile(
-                destFs, destDoc, segments, policy, read, cancelled
+                destFs, destDoc, segments, policy, read, cancelled,
+                onCreatedFile = { createdFiles += it },
+                onCreatedDoc = { createdDocs += it }
             ) { bytes ->
                 totalBytes += bytes
                 if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
@@ -3313,6 +3435,11 @@ class FilesActivity : AppCompatActivity() {
             }
             if (written) count++
             progress(++done, total)
+        }
+        } catch (e: Exception) {
+            createdFiles.forEach { runCatching { it.delete() } }
+            createdDocs.forEach { runCatching { it.delete() } }
+            throw e
         }
         return count
     }
@@ -3357,6 +3484,8 @@ class FilesActivity : AppCompatActivity() {
         policy: ConflictPolicy,
         read: (ByteArray) -> Int,
         cancelled: AtomicBoolean,
+        onCreatedFile: (File) -> Unit = {},
+        onCreatedDoc: (DocumentFile) -> Unit = {},
         onBytes: (Long) -> Unit
     ): Boolean {
         val parentSegments = segments.dropLast(1)
@@ -3373,16 +3502,28 @@ class FilesActivity : AppCompatActivity() {
             val existing = runCatching { dir.list()?.toList() }.getOrNull().orEmpty()
             val name = resolveConflictName(existing, leaf, policy) ?: return false
             val outFile = File(dir, name)
-            if (policy == ConflictPolicy.OVERWRITE && outFile.exists()) {
-                outFile.deleteRecursively()
-            }
+            val overwriting = policy == ConflictPolicy.OVERWRITE && outFile.exists()
+            // Write to staging first; the existing file is swapped out only once
+            // the entry is fully written, so a failed/cancelled extract keeps it.
+            val staging = File(dir, ".waveshare-staging-" + java.util.UUID.randomUUID())
             try {
-                outFile.outputStream().use { out ->
+                staging.outputStream().use { out ->
                     copyArchiveData(read, out, cancelled, onBytes)
                 }
             } catch (e: Exception) {
-                outFile.delete()
+                staging.delete()
                 throw e
+            }
+            if (overwriting) {
+                if (!swapStagedIntoPlace(staging, outFile)) {
+                    staging.delete()
+                    return false
+                }
+            } else if (!staging.renameTo(outFile)) {
+                staging.delete()
+                return false
+            } else {
+                onCreatedFile(outFile)
             }
             return true
         }
@@ -3401,16 +3542,44 @@ class FilesActivity : AppCompatActivity() {
                 }
             }
             val name = resolveConflictName(existingNames(dir), leaf, policy) ?: return false
-            if (policy == ConflictPolicy.OVERWRITE) {
-                dir.findFile(name)?.delete()
+            val overwriting = policy == ConflictPolicy.OVERWRITE && dir.findFile(name) != null
+            if (!overwriting) {
+                val file = dir.createFile("application/octet-stream", name) ?: return false
+                try {
+                    val out = contentResolver.openOutputStream(file.uri) ?: run {
+                        file.delete()
+                        return false
+                    }
+                    out.use { copyArchiveData(read, it, cancelled, onBytes) }
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
+                }
+                onCreatedDoc(file)
+                return true
             }
-            val file = dir.createFile("application/octet-stream", name) ?: return false
+            // Overwrite via a staging document, swapped in after a full write.
+            val stagingName = ".waveshare-staging-" + java.util.UUID.randomUUID()
+            val staging = dir.createFile("application/octet-stream", stagingName)
+                ?: return false
             try {
-                val out = contentResolver.openOutputStream(file.uri) ?: return false
+                val out = contentResolver.openOutputStream(staging.uri) ?: run {
+                    staging.delete()
+                    return false
+                }
                 out.use { copyArchiveData(read, it, cancelled, onBytes) }
             } catch (e: Exception) {
-                file.delete()
+                staging.delete()
                 throw e
+            }
+            val existingDoc = dir.findFile(name)
+            if (existingDoc != null && !existingDoc.delete()) {
+                staging.delete()
+                return false
+            }
+            if (!staging.renameTo(name)) {
+                staging.delete()
+                return false
             }
             return true
         }
@@ -3444,15 +3613,21 @@ class FilesActivity : AppCompatActivity() {
             onDone = {
                 val file = opened
                 if (file != null && file.exists()) {
-                    val uri = FileProvider.getUriForFile(
-                        this, "$packageName.fileprovider", file
-                    )
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, mimeOf(entry))
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    // getUriForFile throws when the path is not in file_paths.xml;
+                    // never let that crash the open-with flow.
+                    val uri = runCatching {
+                        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                    }.getOrNull()
+                    if (uri == null) {
+                        toast(getString(R.string.files_no_app))
+                    } else {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mimeOf(entry))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { startActivity(intent) }
+                            .onFailure { toast(getString(R.string.files_no_app)) }
                     }
-                    runCatching { startActivity(intent) }
-                        .onFailure { toast(getString(R.string.files_no_app)) }
                 }
             }
         ) { progress, cancelled ->
@@ -3851,7 +4026,17 @@ class FilesActivity : AppCompatActivity() {
     private fun copyDocToFile(doc: DocumentFile, target: File): Boolean =
         copyDocToFile(doc, target, verify = true)
 
-    private fun copyDocToFile(doc: DocumentFile, target: File, verify: Boolean): Boolean {
+    private fun copyDocToFile(
+        doc: DocumentFile,
+        target: File,
+        verify: Boolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet()
+    ): Boolean {
+        if (!budget.tryEnter(depth)) return false
+        val self = doc.uri.toString()
+        if (self in ancestors) return false
         if (verify) {
             val sourceFile = safLocalFileOf(doc.uri)
             if (sourceFile != null && LocalCopyGuard.overlaps(sourceFile, target)) return false
@@ -3872,7 +4057,7 @@ class FilesActivity : AppCompatActivity() {
                     ) {
                         false
                     } else {
-                        copyDocToFile(child, File(target, childName), verify = false)
+                        copyDocToFile(child, File(target, childName), verify = false, depth + 1, budget, ancestors + self)
                     }
                 } && (!verify || verifyDocLocalMatch(doc, target))
             } else {
@@ -3949,8 +4134,14 @@ class FilesActivity : AppCompatActivity() {
         name: String,
         mime: String?,
         destDir: DocumentFile,
-        verify: Boolean
+        verify: Boolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet()
     ): Boolean {
+        if (!budget.tryEnter(depth)) return false
+        val self = LocalCopyGuard.canonicalPath(source)
+        if (self in ancestors) return false
         val unique = FileNames.uniqueName(existingNames(destDir), name)
         // Restoring a folder into itself (or onto itself) must not recurse or overwrite.
         if (safTargetOverlapsLocal(source, destDir, unique)) return false
@@ -3961,7 +4152,7 @@ class FilesActivity : AppCompatActivity() {
             val children = source.listFiles() ?: return false
             val newDir = destDir.createDirectory(unique) ?: return false
             children.all { child ->
-                copyFileInto(child, child.name, null, newDir, verify = false)
+                copyFileInto(child, child.name, null, newDir, verify = false, depth + 1, budget, ancestors + self)
             } && (!verify || verifyDocLocalMatch(newDir, source))
         } else {
             val newFile = destDir.createFile(mime ?: "application/octet-stream", unique)
@@ -4021,9 +4212,16 @@ class FilesActivity : AppCompatActivity() {
         src: DocumentFile,
         destDir: DocumentFile,
         policy: ConflictPolicy,
-        verify: Boolean
+        verify: Boolean,
+        depth: Int = 0,
+        budget: LocalCopyGuard.CopyBudget = LocalCopyGuard.CopyBudget(),
+        ancestors: Set<String> = emptySet(),
+        nameOverride: String? = null
     ): Boolean {
-        val desired = src.name ?: return false
+        if (!budget.tryEnter(depth)) return false
+        val self = src.uri.toString()
+        if (self in ancestors) return false
+        val desired = nameOverride ?: src.name ?: return false
         val name = resolveConflictName(existingNames(destDir), desired, policy)
             ?: return false // SKIP
         // Refuse before any overwrite delete when the resolved target is the source itself,
@@ -4031,9 +4229,13 @@ class FilesActivity : AppCompatActivity() {
         // old uri-inequality check only spared the exact same document, not an ancestor
         // folder whose recursive delete would take the source with it.
         if (safTargetOverlapsSource(src.uri, destDir, name)) return false
-        if (policy == ConflictPolicy.OVERWRITE) {
-            destDir.findFile(name)?.let { existing ->
-                if (existing.uri == src.uri || !deleteRecursive(existing)) return false
+        if (policy == ConflictPolicy.OVERWRITE && destDir.findFile(name) != null) {
+            if (destDir.findFile(name)?.uri == src.uri) return false
+            return safStagingSwap(destDir, name) { stagingName ->
+                // Copy under the staging name by renaming the desired name: the
+                // recursive call resolves conflicts with RENAME, so it lands
+                // exactly on the staging name.
+                copyInto(src, destDir, ConflictPolicy.RENAME, verify, depth, budget, ancestors, stagingName)
             }
         }
         return runCatching {
@@ -4043,7 +4245,7 @@ class FilesActivity : AppCompatActivity() {
                 // destination, recursing without bound. Taken before the destination exists.
                 val children = src.listFiles()
                 val newDir = destDir.createDirectory(name) ?: return@runCatching false
-                children.all { copyInto(it, newDir, policy, verify = false) } &&
+                children.all { copyInto(it, newDir, policy, verify = false, depth + 1, budget, ancestors + self) } &&
                     (!verify || verifyDocDocMatch(src, newDir))
             } else {
                 val newFile = destDir.createFile(src.type ?: "application/octet-stream", name)
@@ -4060,9 +4262,10 @@ class FilesActivity : AppCompatActivity() {
         }.getOrDefault(false)
     }
 
-    private fun deleteRecursive(doc: DocumentFile): Boolean {
+    private fun deleteRecursive(doc: DocumentFile, depth: Int = 0): Boolean {
+        if (depth > LocalCopyGuard.MAX_VERIFY_DEPTH) return false
         if (doc.isDirectory) {
-            doc.listFiles().forEach { deleteRecursive(it) }
+            doc.listFiles().forEach { deleteRecursive(it, depth + 1) }
         }
         return runCatching { doc.delete() }.getOrDefault(false)
     }
