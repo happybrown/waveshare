@@ -3,6 +3,14 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.3] - 2027-01-03
+### Fixed
+- **동영상 플레이어 컨트롤 겹침 수정 (`ui/viewer/MediaViewerActivity`, `ui/viewer/ViewerChrome`)**: v0.29.1에서 만든 사용자 컨트롤(중앙 이전/재생/다음, 하단 `1.0× · 화면비 · 자막 · 잠금 · 더보기`)이 Media3 `PlayerView`의 기본 컨트롤을 끄지 않은 채 그 위에 그려져 두 컨트롤 층이 겹쳤습니다. 세로 화면에서 `00:05`·`1.0×`·`00:18`이 같은 줄에 포개지고, 기본 컨트롤의 설정 톱니와 5초/15초 건너뛰기 아이콘까지 함께 보이던 문제입니다.
+  - `PlayerView.useController = false`로 기본 컨트롤을 완전히 끄고, 비디오 컨트롤을 전부 직접 그립니다. 화면을 한 번 탭하면 크롬이 숨고/나타나며, 재생 중 3초 뒤 자동으로 사라지고 일시정지 중에는 유지됩니다.
+  - **하단 바를 두 줄로 분리**: 1줄은 `[00:05] ───●───── [00:18]`(경과 시간·시크바·전체 시간이 서로 겹치지 않음, 드래그 탐색 지원), 2줄은 `1.0× · 화면비 · 자막 · 잠금 · 더보기`가 화면 폭을 5등분해 한 줄에 균등 배치(360dp에서도 잘리지 않고, 터치 영역 48dp 이상).
+  - **중앙 이동 버튼 5종**: 이전 · 10초 뒤로 · 재생/일시정지 · 10초 앞으로 · 다음. 기본 컨트롤이 쓰던 Media3 기본값(뒤로 5초, 앞으로 15초)의 불일치를 없애고 음악 플레이어와 같은 ±10초(`AudioPlayerLogic.SEEK_STEP_MS`)로 통일했습니다.
+  - 새 문자열 `viewer_media_seek`(시크바 접근성 설명) 추가.
+
 ## [0.30.2] - 2027-01-03
 ### Fixed
 - **릴리스 워크플로 태그 고정·검증 (`.github/workflows/release.yml`, `android-build.yml`)**: 수동 실행 시 입력 태그 커밋을 체크아웃하고 릴리스 `tag_name`을 고정합니다. 이전에는 기본 브랜치 HEAD를 입력 태그 버전명으로 배포할 수 있었습니다. 빌드 전 단위 테스트, `apksigner verify` 서명 검증, `.sha256` 체크섬 파일 생성을 추가해 인앱 업데이트가 체크섬 없이 실패하지 않게 했습니다. CI는 시스템 Gradle 대신 래퍼(`./gradlew`)를 쓰고 릴리스(R8) 빌드도 검증합니다. `gradlew` 실행 비트를 켰습니다.

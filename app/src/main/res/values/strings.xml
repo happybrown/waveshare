@@ -412,6 +412,7 @@
     <string name="viewer_media_lock">화면 잠금</string>
     <string name="viewer_media_unlock">잠금 해제</string>
     <string name="viewer_media_locked">화면을 잠갔어요. 잠금 아이콘을 눌러 해제하세요</string>
+    <string name="viewer_media_seek">재생 위치</string>
 
     <!-- Music (audio-only) player: v0.28.0 turntable UI -->
     <string name="viewer_music_now_playing">재생 중</string>
