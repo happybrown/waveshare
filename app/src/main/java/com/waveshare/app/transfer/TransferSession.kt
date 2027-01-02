@@ -541,6 +541,9 @@ object TransferProtocol {
                             if (read <= 0) break
                             val chunk = if (read == buf.size) buf else buf.copyOf(read)
                             writeEncrypted(out, cipher, FrameCodec.TYPE_FILE_CHUNK, chunk)
+                            // Sending is progress too: the ACK read after a long
+                            // upload must not inherit an expired deadline.
+                            deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                             sentForFile += read
                             totalSent += read
                             // Throttle: a progress event per chunk floods the
@@ -700,7 +703,6 @@ object TransferProtocol {
                 // instead of the shorter transfer IO timeout.
                 deadlineIn.arm(PAIR_DEADLINE_MS)
                 val (reqType, reqPayload) = readEncrypted(input, cipher)
-                deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                 require(reqType == FrameCodec.TYPE_PAIR_REQ) { "Expected PAIR_REQ" }
                 val reqJson = JSONObject(String(reqPayload, Charsets.UTF_8))
                 val arr = reqJson.getJSONArray("files")
@@ -758,6 +760,8 @@ object TransferProtocol {
                     return false
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_ACCEPT, "{}".toByteArray(Charsets.UTF_8))
+                // Chunk-progress deadline starts now, after the prompt wait.
+                deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
 
                 // 4. Receive each file strictly matching approved PAIR_REQ entry
                 var totalReceived = 0L
@@ -765,6 +769,7 @@ object TransferProtocol {
                 var claimedPart: File? = null
                 try {
                 for (expectedMeta in approvedFiles) {
+                    deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                     val (metaType, metaPayload) = readEncrypted(input, cipher)
                     require(metaType == FrameCodec.TYPE_FILE_META) { "Expected FILE_META" }
                     val metaJson = JSONObject(String(metaPayload, Charsets.UTF_8))
