@@ -9,4 +9,7 @@
     <cache-path
         name="viewer_doc"
         path="viewer-doc/" />
+    <cache-path
+        name="archive_preview"
+        path="archive-preview/" />
 </paths>

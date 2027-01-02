@@ -292,4 +292,49 @@ class LocalCopyGuardTest {
         // Parses as a UUID (throws otherwise) and round-trips.
         assertEquals(id, UUID.fromString(id).toString())
     }
+
+    // ---- Atomic destination reservation ----
+
+    @Test
+    fun reserveUniqueFileCreatesPlaceholderAndSkipsTakenNames() {
+        val dir = Files.createTempDirectory("waveshare-reserve-").toFile()
+        try {
+            val first = LocalCopyGuard.reserveUniqueFile(dir, "a.txt")
+            assertEquals("a.txt", first?.name)
+            assertTrue(first!!.exists())
+            // A concurrent commit of the same name gets the next name, never the
+            // placeholder the first session reserved.
+            val second = LocalCopyGuard.reserveUniqueFile(dir, "a.txt")
+            assertEquals("a (1).txt", second?.name)
+            val third = LocalCopyGuard.reserveUniqueFile(dir, "a.txt")
+            assertEquals("a (2).txt", third?.name)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reserveUniqueFileReturnsNullWhenNamesExhausted() {
+        val dir = Files.createTempDirectory("waveshare-reserve-full-").toFile()
+        try {
+            File(dir, "a.txt").createNewFile()
+            for (i in 1 until 999) File(dir, "a ($i).txt").createNewFile()
+            // Never hands back an existing file to overwrite.
+            assertNull(LocalCopyGuard.reserveUniqueFile(dir, "a.txt"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Recursive copy budget ----
+
+    @Test
+    fun copyBudgetBoundsDepthAndItems() {
+        val budget = LocalCopyGuard.CopyBudget(maxItems = 3, maxDepth = 2)
+        assertTrue(budget.tryEnter(0))
+        assertTrue(budget.tryEnter(2))
+        assertFalse(budget.tryEnter(3)) // too deep
+        assertTrue(budget.tryEnter(1))
+        assertFalse(budget.tryEnter(1)) // item budget exhausted
+    }
 }
