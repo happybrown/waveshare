@@ -6,6 +6,7 @@ import com.waveshare.app.security.LanSessionCipher
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -20,10 +21,34 @@ class CoreProtocolTest {
         val alice = LanCrypto.generateEcKeyPair()
         val bob = LanCrypto.generateEcKeyPair()
 
-        val sasAlice = LanCrypto.deriveSasCode(alice.public.encoded, bob.public.encoded)
-        val sasBob = LanCrypto.deriveSasCode(bob.public.encoded, alice.public.encoded)
+        // Handshake v3: Alice (sender) and Bob (receiver) commit first, then both
+        // build the same role-ordered transcript from the revealed values.
+        val aliceNonce = ByteArray(LanCrypto.NONCE_BYTES) { 0x11 }
+        val bobNonce = ByteArray(LanCrypto.NONCE_BYTES) { 0x22 }
+        val aliceCommit = LanCrypto.commitment(LanCrypto.ROLE_SENDER, alice.public.encoded, aliceNonce)
+        val bobCommit = LanCrypto.commitment(LanCrypto.ROLE_RECEIVER, bob.public.encoded, bobNonce)
+        assertTrue(
+            LanCrypto.verifyCommitment(aliceCommit, LanCrypto.ROLE_SENDER, alice.public.encoded, aliceNonce)
+        )
+        assertTrue(
+            LanCrypto.verifyCommitment(bobCommit, LanCrypto.ROLE_RECEIVER, bob.public.encoded, bobNonce)
+        )
+
+        val transcriptAlice = LanCrypto.buildTranscript(
+            "Alice", "Bob", alice.public.encoded, aliceNonce, bob.public.encoded, bobNonce
+        )
+        val transcriptBob = LanCrypto.buildTranscript(
+            "Alice", "Bob", alice.public.encoded, aliceNonce, bob.public.encoded, bobNonce
+        )
+        assertArrayEquals(transcriptAlice, transcriptBob)
+        val sasAlice = LanCrypto.deriveSasCode(transcriptAlice)
+        val sasBob = LanCrypto.deriveSasCode(transcriptBob)
         assertEquals(6, sasAlice.length)
         assertEquals(sasAlice, sasBob)
+        assertArrayEquals(
+            LanCrypto.deriveHkdfSalt(transcriptAlice),
+            LanCrypto.deriveHkdfSalt(transcriptBob)
+        )
 
         val secretA = LanCrypto.deriveSharedSecret(alice, bob.public)
         val secretB = LanCrypto.deriveSharedSecret(bob, alice.public)
@@ -42,6 +67,78 @@ class CoreProtocolTest {
 
         sender.close()
         receiver.close()
+    }
+
+    @Test
+    fun commitmentMismatchRejected() {
+        val alice = LanCrypto.generateEcKeyPair()
+        val mallory = LanCrypto.generateEcKeyPair()
+        val nonce = ByteArray(LanCrypto.NONCE_BYTES) { 0x33 }
+        val commit = LanCrypto.commitment(LanCrypto.ROLE_SENDER, alice.public.encoded, nonce)
+
+        // Revealing a different key than committed (the grinding MITM's move).
+        assertFalse(
+            LanCrypto.verifyCommitment(commit, LanCrypto.ROLE_SENDER, mallory.public.encoded, nonce)
+        )
+        // Same key, different nonce than committed.
+        assertFalse(
+            LanCrypto.verifyCommitment(
+                commit, LanCrypto.ROLE_SENDER, alice.public.encoded,
+                ByteArray(LanCrypto.NONCE_BYTES) { 0x44 }
+            )
+        )
+        // A sender commitment replayed as a receiver commitment.
+        assertFalse(
+            LanCrypto.verifyCommitment(commit, LanCrypto.ROLE_RECEIVER, alice.public.encoded, nonce)
+        )
+        // Malformed commitment / nonce sizes never verify.
+        assertFalse(
+            LanCrypto.verifyCommitment(ByteArray(16), LanCrypto.ROLE_SENDER, alice.public.encoded, nonce)
+        )
+        assertFalse(
+            LanCrypto.verifyCommitment(commit, LanCrypto.ROLE_SENDER, alice.public.encoded, ByteArray(16))
+        )
+    }
+
+    @Test
+    fun transcriptBindingChangesSasAndHkdfSalt() {
+        // Fixed inputs so the expected SAS below locks the wire encoding.
+        val senderPub = ByteArray(91) { (it + 1).toByte() }
+        val receiverPub = ByteArray(91) { (it + 101).toByte() }
+        val senderNonce = ByteArray(LanCrypto.NONCE_BYTES) { 0x11 }
+        val receiverNonce = ByteArray(LanCrypto.NONCE_BYTES) { 0x22 }
+        val base = LanCrypto.buildTranscript(
+            "Phone", "Tab A6", senderPub, senderNonce, receiverPub, receiverNonce
+        )
+        val baseSas = LanCrypto.deriveSasCode(base)
+        assertEquals("446400", baseSas)
+        val baseSalt = LanCrypto.deriveHkdfSalt(base)
+
+        val variants = listOf(
+            // Either device name differs.
+            LanCrypto.buildTranscript("Phone2", "Tab A6", senderPub, senderNonce, receiverPub, receiverNonce),
+            LanCrypto.buildTranscript("Phone", "Tab A7", senderPub, senderNonce, receiverPub, receiverNonce),
+            // Roles swapped (same two devices, opposite direction).
+            LanCrypto.buildTranscript("Tab A6", "Phone", receiverPub, receiverNonce, senderPub, senderNonce),
+            // Either nonce differs.
+            LanCrypto.buildTranscript(
+                "Phone", "Tab A6", senderPub,
+                ByteArray(LanCrypto.NONCE_BYTES) { 0x33 }, receiverPub, receiverNonce
+            ),
+            // A different public key.
+            LanCrypto.buildTranscript(
+                "Phone", "Tab A6", ByteArray(91) { 9 }, senderNonce, receiverPub, receiverNonce
+            ),
+            // A different protocol version.
+            LanCrypto.buildTranscript(
+                "Phone", "Tab A6", senderPub, senderNonce, receiverPub, receiverNonce, version = 2
+            )
+        )
+        for (variant in variants) {
+            assertFalse(base.contentEquals(variant))
+            assertNotEquals(baseSas, LanCrypto.deriveSasCode(variant))
+            assertFalse(baseSalt.contentEquals(LanCrypto.deriveHkdfSalt(variant)))
+        }
     }
 
     @Test(expected = IllegalArgumentException::class)

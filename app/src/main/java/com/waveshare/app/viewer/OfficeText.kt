@@ -121,37 +121,136 @@ object OfficeText {
 
     // ---- xlsx ----
 
-    fun sharedStrings(xml: String?): List<String> {
-        if (xml == null) return emptyList()
+    /** Excel's own per-cell character limit; a longer shared string is not a real cell. */
+    const val MAX_CELL_CHARS = 32_767
+
+    fun sharedStrings(xml: String?): List<String> =
+        sharedStringsLimited(xml, SafeRead.MAX_TEXT_CHARS).first
+
+    /**
+     * Shared strings bounded three ways: each string is cut at [MAX_CELL_CHARS], the
+     * cumulative kept characters at [maxTotalChars], and entries past that budget are
+     * dropped (cells referencing them render blank). The per-string cap is applied
+     * while joining an <si>'s <t> runs, not after. Returns the strings and whether
+     * anything was cut, so the caller can show the truncation notice. Without the
+     * cumulative cap a small sharedStrings.xml could still pin megabytes that every
+     * referencing cell then multiplies into the sheet text.
+     */
+    private fun sharedStringsLimited(xml: String?, maxTotalChars: Int): Pair<List<String>, Boolean> {
+        if (xml == null) return emptyList<String>() to false
         val si = Regex("<si>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
         val t = Regex("<t[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
-        return si.findAll(xml).map { m ->
-            t.findAll(m.groupValues[1]).joinToString("") { unescape(it.groupValues[1]) }
-        }.toList()
+        val out = ArrayList<String>()
+        var total = 0
+        var cut = false
+        for (m in si.findAll(xml)) {
+            val room = maxTotalChars - total
+            if (room <= 0) {
+                cut = true
+                break
+            }
+            // Join under the cap, run by run: one <si> can hold arbitrarily many
+            // <t> runs, so joining first and truncating after would still build
+            // the whole oversized string. Stop scanning runs once the cap is
+            // crossed; a run that exactly fills it is not a cut.
+            val cap = minOf(MAX_CELL_CHARS, room)
+            val joined = StringBuilder(minOf(cap, 8192))
+            for (run in t.findAll(m.groupValues[1])) {
+                val piece = unescape(run.groupValues[1])
+                if (piece.isEmpty()) continue
+                val remaining = cap - joined.length
+                if (piece.length > remaining) {
+                    if (remaining > 0) joined.append(piece, 0, remaining)
+                    cut = true
+                    break
+                }
+                joined.append(piece)
+            }
+            val kept = joined.toString()
+            out.add(kept)
+            total += kept.length
+        }
+        return out to cut
     }
 
-    fun xlsxSheet(xml: String, shared: List<String>): String {
-        val sb = StringBuilder()
+    fun xlsxSheet(xml: String, shared: List<String>): String =
+        xlsxSheetLimited(xml, shared, SafeRead.MAX_TEXT_CHARS).first
+
+    /**
+     * Sheet text bounded by a character budget that is checked as each cell is added,
+     * not after the whole sheet is built: a sheet whose cells all reference one long
+     * shared string would otherwise expand a few-KB entry into an unbounded
+     * StringBuilder and OOM before any final cap could run. A cell that crosses the
+     * budget is cut to the remaining room and the rest of the sheet is dropped.
+     * Returns the text (at most [maxChars] characters) and whether it was cut.
+     */
+    private fun xlsxSheetLimited(
+        xml: String,
+        shared: List<String>,
+        maxChars: Int
+    ): Pair<String, Boolean> {
+        if (maxChars <= 0) return "" to xml.contains("<c")
+        val sb = StringBuilder(minOf(maxChars, 8192))
         val rowRe = Regex("<row[^>]*>(.*?)</row>", RegexOption.DOT_MATCHES_ALL)
         val cellRe = Regex("<c([^>]*)>(.*?)</c>", RegexOption.DOT_MATCHES_ALL)
         val typeRe = Regex("\\bt=\"(\\w+)\"")
         val vRe = Regex("<v>(.*?)</v>", RegexOption.DOT_MATCHES_ALL)
         val tRe = Regex("<t[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+        var cutNotice = false
         for (rm in rowRe.findAll(xml)) {
-            val cells = cellRe.findAll(rm.groupValues[1]).map { cm ->
+            // The row is assembled separately (itself bounded by the remaining budget)
+            // because an all-blank row is skipped entirely.
+            val rowBudget = maxChars - sb.length
+            if (rowBudget <= 0) return sb.toString().trimEnd() to true
+            val row = StringBuilder(minOf(rowBudget, 1024))
+            var rowHasText = false
+            var firstCell = true
+            var cellCut = false
+            var budgetCut = false
+            for (cm in cellRe.findAll(rm.groupValues[1])) {
                 val attrs = cm.groupValues[1]
                 val inner = cm.groupValues[2]
-                when (typeRe.find(attrs)?.groupValues?.get(1)) {
+                val raw = when (typeRe.find(attrs)?.groupValues?.get(1)) {
                     "s" -> vRe.find(inner)?.groupValues?.get(1)?.toIntOrNull()
                         ?.let { shared.getOrNull(it) } ?: ""
                     "inlineStr" -> tRe.find(inner)?.groupValues?.get(1)?.let { unescape(it) } ?: ""
                     "str" -> vRe.find(inner)?.groupValues?.get(1)?.let { unescape(it) } ?: ""
                     else -> vRe.find(inner)?.groupValues?.get(1) ?: ""
                 }
-            }.toList()
-            if (cells.any { it.isNotBlank() }) sb.append(cells.joinToString("\t")).append('\n')
+                // Per-cell cap as well: inline strings bypass the shared-string limit.
+                val cell = if (raw.length > MAX_CELL_CHARS) {
+                    cellCut = true
+                    raw.substring(0, MAX_CELL_CHARS)
+                } else {
+                    raw
+                }
+                if (cell.isNotBlank()) rowHasText = true
+                val separator = if (firstCell) 0 else 1
+                val room = rowBudget - row.length - separator
+                if (room < 0 || cell.length > room) {
+                    // Keep the prefix that fits, then stop: later cells/rows are dropped.
+                    if (room > 0) {
+                        if (!firstCell) row.append('\t')
+                        row.append(cell, 0, room)
+                        if (cell.substring(0, room).isNotBlank()) rowHasText = true
+                    }
+                    budgetCut = true
+                    break
+                }
+                if (!firstCell) row.append('\t')
+                row.append(cell)
+                firstCell = false
+            }
+            if (rowHasText) {
+                sb.append(row)
+                if (budgetCut) return sb.toString().trimEnd() to true
+                if (sb.length < maxChars) sb.append('\n')
+            } else if (budgetCut) {
+                return sb.toString().trimEnd() to true
+            }
+            if (cellCut) cutNotice = true
         }
-        return sb.toString().trimEnd()
+        return sb.toString().trimEnd() to cutNotice
     }
 
     private fun extractXlsx(
@@ -172,7 +271,10 @@ object OfficeText {
                 emptyList()
             } else {
                 if (res.truncated) dropped = true
-                sharedStrings(res.text)
+                // The kept shared strings can never usefully exceed the output budget.
+                val (strings, cut) = sharedStringsLimited(res.text, maxTextChars)
+                if (cut) dropped = true
+                strings
             }
         }
         val sheets = zip.entries().asSequence()
@@ -192,19 +294,21 @@ object OfficeText {
                 continue
             }
             if (res.truncated) dropped = true
-            val body = xlsxSheet(res.text, shared)
+            val header = StringBuilder()
+            if (sb.isNotEmpty()) header.append("\n\n")
+            if (sheets.size > 1) header.append("── 시트 ${i + 1} ──\n")
+            // Hand the sheet only the characters still left in the document budget so
+            // cell expansion is stopped while building, not after it has ballooned.
+            val bodyBudget = maxTextChars - sb.length - header.length
+            if (bodyBudget <= 0) {
+                dropped = true
+                break
+            }
+            val (body, cut) = xlsxSheetLimited(res.text, shared, bodyBudget)
+            if (cut) dropped = true
             if (body.isNotBlank()) {
-                val chunk = StringBuilder()
-                if (sb.isNotEmpty()) chunk.append("\n\n")
-                if (sheets.size > 1) chunk.append("── 시트 ${i + 1} ──\n")
-                chunk.append(body)
-                val room = maxTextChars - sb.length
-                if (chunk.length > room) {
-                    if (room > 0) sb.append(chunk.substring(0, room))
-                    dropped = true
-                    break
-                }
-                sb.append(chunk)
+                sb.append(header).append(body)
+                if (cut) break
             }
         }
         if (sb.isEmpty()) return@use null

@@ -22,6 +22,13 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Uses ECDH P-256 -> HKDF-SHA256 -> AES-256-GCM with per-frame monotonic sequence
  * numbers inside both the 12-byte GCM nonce and AAD to prevent tampering/replay.
+ *
+ * Handshake v3 ([LanCrypto.HANDSHAKE_VERSION]) is a breaking change from v2: both
+ * peers first exchange a commitment H(role ‖ public key ‖ nonce) and only then
+ * reveal key+nonce, and the SAS code / HKDF salt are derived from a transcript
+ * binding roles, both nonces, both device names and the protocol version. In v2
+ * the sender alone chose the salt, so a MITM could grind salts until its SAS
+ * matched the real one; v2 peers are rejected outright instead of downgrading.
  */
 /**
  * One direction's key per side ([LanCrypto.deriveDirectionalKeys]): even if both
@@ -112,6 +119,23 @@ object LanCrypto {
     const val ROLE_SENDER: Byte = 0x01
     const val ROLE_RECEIVER: Byte = 0x02
 
+    /**
+     * Pairing handshake version, sent as "v" in every HELLO frame and bound into
+     * the transcript. v2 (sender-chosen salt, no commitment) is not accepted:
+     * a peer that does not speak exactly this version aborts the handshake.
+     * (The frame-level version in FrameCodec is separate and unchanged.)
+     */
+    const val HANDSHAKE_VERSION = 3
+
+    /** Random nonce each peer commits to before revealing its public key. */
+    const val NONCE_BYTES = 32
+
+    /** SHA-256 commitment size. */
+    const val COMMITMENT_BYTES = 32
+
+    /** Upper bound on a device name bound into the transcript (UTF-8 bytes). */
+    const val MAX_NAME_BYTES = 512
+
     fun generateEcKeyPair(): KeyPair {
         val gen = KeyPairGenerator.getInstance("EC")
         gen.initialize(ECGenParameterSpec("secp256r1"))
@@ -139,32 +163,109 @@ object LanCrypto {
     /**
      * Derives a 256-bit AES session key via HKDF-SHA256.
      */
-    fun deriveAesKey(sharedSecret: ByteArray, salt: ByteArray, info: ByteArray = "WaveShare-v2".toByteArray()): ByteArray {
+    fun deriveAesKey(sharedSecret: ByteArray, salt: ByteArray, info: ByteArray = "WaveShare-v3".toByteArray()): ByteArray {
         val prk = hmacSha256(salt, sharedSecret)
         val okm = hmacSha256(prk, info + byteArrayOf(0x01))
         Arrays.fill(prk, 0.toByte())
         return okm.copyOf(32)
     }
 
-    /**
-     * Derives a human-verifiable 6-digit SAS code matching on both screens.
-     */
     /** Directional session keys: (sender-to-receiver, receiver-to-sender). */
     fun deriveDirectionalKeys(sharedSecret: ByteArray, salt: ByteArray): Pair<ByteArray, ByteArray> =
-        deriveAesKey(sharedSecret, salt, "WaveShare-v2/sender".toByteArray()) to
-            deriveAesKey(sharedSecret, salt, "WaveShare-v2/receiver".toByteArray())
+        deriveAesKey(sharedSecret, salt, "WaveShare-v3/sender".toByteArray()) to
+            deriveAesKey(sharedSecret, salt, "WaveShare-v3/receiver".toByteArray())
 
-    fun deriveSasCode(pubA: ByteArray, pubB: ByteArray, transcript: ByteArray = ByteArray(0)): String {
-        val first = if (compareUnsigned(pubA, pubB) <= 0) pubA else pubB
-        val second = if (first === pubA) pubB else pubA
-        val digest = MessageDigest.getInstance("SHA-256")
-        digest.update(first)
-        digest.update(second)
-        digest.update(transcript)
-        val hash = digest.digest()
-        val num = ByteBuffer.wrap(hash, 0, 4).int and 0x7FFFFFFF
-        return (num % 1_000_000).toString().padStart(6, '0')
+    /**
+     * Commitment to this peer's ephemeral key, exchanged before either side
+     * reveals anything: SHA-256 over length-prefixed
+     * ("WaveShare-v3/commit", role, public key, nonce). Because the peer's
+     * nonce is still hidden, a MITM cannot grind its own key/nonce against a
+     * target SAS; after the reveal it is bound to the committed values.
+     */
+    fun commitment(role: Byte, publicKeyEncoded: ByteArray, nonce: ByteArray): ByteArray {
+        require(role == ROLE_SENDER || role == ROLE_RECEIVER) { "Invalid role: $role" }
+        require(publicKeyEncoded.isNotEmpty()) { "Empty public key" }
+        require(nonce.size == NONCE_BYTES) { "Nonce must be $NONCE_BYTES bytes" }
+        return sha256(
+            lengthPrefixed(
+                "WaveShare-v3/commit".toByteArray(Charsets.UTF_8),
+                byteArrayOf(role),
+                publicKeyEncoded,
+                nonce
+            )
+        )
     }
+
+    /** Constant-time check that a revealed key+nonce matches the earlier commitment. */
+    fun verifyCommitment(
+        expected: ByteArray,
+        role: Byte,
+        publicKeyEncoded: ByteArray,
+        nonce: ByteArray
+    ): Boolean {
+        if (expected.size != COMMITMENT_BYTES) return false
+        if (role != ROLE_SENDER && role != ROLE_RECEIVER) return false
+        if (publicKeyEncoded.isEmpty() || nonce.size != NONCE_BYTES) return false
+        return MessageDigest.isEqual(expected, commitment(role, publicKeyEncoded, nonce))
+    }
+
+    /**
+     * Canonical handshake transcript both peers hash for the SAS code and the
+     * HKDF salt. Parties appear in role order (sender, then receiver) -- never
+     * sorted -- and every field is length-prefixed, so no field boundary can be
+     * shifted to make two different handshakes collide. Names are bound as the
+     * exact UTF-8 each side sent/announced.
+     */
+    fun buildTranscript(
+        senderName: String,
+        receiverName: String,
+        senderPublicKeyEncoded: ByteArray,
+        senderNonce: ByteArray,
+        receiverPublicKeyEncoded: ByteArray,
+        receiverNonce: ByteArray,
+        version: Int = HANDSHAKE_VERSION
+    ): ByteArray {
+        val senderNameBytes = senderName.toByteArray(Charsets.UTF_8)
+        val receiverNameBytes = receiverName.toByteArray(Charsets.UTF_8)
+        require(senderNameBytes.size <= MAX_NAME_BYTES) { "Sender name too long" }
+        require(receiverNameBytes.size <= MAX_NAME_BYTES) { "Receiver name too long" }
+        require(senderNonce.size == NONCE_BYTES && receiverNonce.size == NONCE_BYTES) {
+            "Nonces must be $NONCE_BYTES bytes"
+        }
+        require(senderPublicKeyEncoded.isNotEmpty() && receiverPublicKeyEncoded.isNotEmpty()) {
+            "Empty public key"
+        }
+        return lengthPrefixed(
+            "WaveShare-v3/transcript".toByteArray(Charsets.UTF_8),
+            ByteBuffer.allocate(4).putInt(version).array(),
+            byteArrayOf(ROLE_SENDER),
+            senderNameBytes,
+            senderPublicKeyEncoded,
+            senderNonce,
+            byteArrayOf(ROLE_RECEIVER),
+            receiverNameBytes,
+            receiverPublicKeyEncoded,
+            receiverNonce
+        )
+    }
+
+    /**
+     * Human-verifiable 6-digit SAS code for a [buildTranscript] transcript.
+     * Domain-separated from the HKDF salt so the displayed code leaks nothing
+     * about the session keys.
+     */
+    fun deriveSasCode(transcript: ByteArray): String {
+        val hash = sha256(
+            lengthPrefixed("WaveShare-v3/sas".toByteArray(Charsets.UTF_8), transcript)
+        )
+        val num = ByteBuffer.wrap(hash, 0, 8).long
+        val code = ((num % 1_000_000L) + 1_000_000L) % 1_000_000L
+        return code.toString().padStart(6, '0')
+    }
+
+    /** HKDF salt for the session keys, bound to the whole handshake transcript. */
+    fun deriveHkdfSalt(transcript: ByteArray): ByteArray =
+        sha256(lengthPrefixed("WaveShare-v3/hkdf-salt".toByteArray(Charsets.UTF_8), transcript))
 
     fun sha256Hex(bytes: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -177,12 +278,16 @@ object LanCrypto {
         return mac.doFinal(data)
     }
 
-    private fun compareUnsigned(a: ByteArray, b: ByteArray): Int {
-        val min = minOf(a.size, b.size)
-        for (i in 0 until min) {
-            val d = (a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)
-            if (d != 0) return d
+    private fun sha256(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    /** Each field as [4-byte big-endian length][bytes], concatenated. */
+    private fun lengthPrefixed(vararg fields: ByteArray): ByteArray {
+        val buf = ByteBuffer.allocate(fields.sumOf { 4 + it.size })
+        for (field in fields) {
+            buf.putInt(field.size)
+            buf.put(field)
         }
-        return a.size - b.size
+        return buf.array()
     }
 }

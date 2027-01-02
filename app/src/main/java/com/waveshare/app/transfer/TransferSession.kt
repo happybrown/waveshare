@@ -63,9 +63,15 @@ data class TransferProgress(
 
 /**
  * Full M2 encrypted TCP transfer protocol:
- * HELLO(ECDH P-256 + salt) -> AES-256-GCM directional session -> PAIR_REQ/ACCEPT(6-digit SAS)
+ * HELLO commit/reveal (handshake v3, see [LanCrypto.HANDSHAKE_VERSION]: both peers commit to
+ * H(role ‖ ECDH P-256 public key ‖ nonce) before revealing key+nonce, so neither side -- and no
+ * MITM -- can grind values against the SAS) -> AES-256-GCM directional session keyed with a
+ * transcript-bound HKDF salt -> PAIR_REQ/ACCEPT(6-digit SAS over the same transcript)
  * -> FILE_META (cross-checked against PAIR_REQ) -> FILE_READY(sha256-scoped resume offset)
  * -> FILE_CHUNK stream (capped to declared size) -> SHA-256 verify -> atomic commit -> FILE_ACK
+ *
+ * Handshake v3 breaks wire compatibility with v2 (sender-chosen salt): a v2 peer's HELLO has no
+ * "v"/"commit" fields and is rejected, and a v2 peer likewise cannot parse the v3 HELLO.
  */
 object TransferProtocol {
 
@@ -256,6 +262,51 @@ object TransferProtocol {
         return wire.type to plain
     }
 
+    private fun writeHello(out: DataOutputStream, hello: JSONObject) {
+        FrameCodec.writeFrame(out, FrameCodec.TYPE_HELLO, 0L, hello.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun readHello(input: DataInputStream): JSONObject {
+        val frame = FrameCodec.readFrame(input)
+        require(frame.type == FrameCodec.TYPE_HELLO) { "Expected HELLO from peer" }
+        val hello = JSONObject(String(frame.payload, Charsets.UTF_8))
+        // No downgrade: anything but the current handshake version (including a
+        // v2 HELLO with no "v" at all) aborts before keys or names are trusted.
+        require(hello.optInt("v", -1) == LanCrypto.HANDSHAKE_VERSION) {
+            "Unsupported handshake version: ${hello.opt("v")} (expected ${LanCrypto.HANDSHAKE_VERSION}); update the app on both devices"
+        }
+        return hello
+    }
+
+    private fun decodeFixedField(hello: JSONObject, field: String, size: Int): ByteArray {
+        val bytes = decodeB64(hello.getString(field))
+        require(bytes.size == size) { "Invalid $field length: ${bytes.size}" }
+        return bytes
+    }
+
+    /**
+     * Peer's announced device name, bound verbatim into the transcript. Only its
+     * size is policed here; display code sanitizes its own copy.
+     */
+    private fun peerNameField(hello: JSONObject): String {
+        val name = hello.optString("name", "")
+        require(name.toByteArray(Charsets.UTF_8).size <= LanCrypto.MAX_NAME_BYTES) {
+            "Peer device name too long"
+        }
+        return name
+    }
+
+    /**
+     * This device's announced name, cut to [LanCrypto.MAX_NAME_BYTES] UTF-8 bytes
+     * (never splitting a code point) before the session starts. The peer rejects
+     * a longer HELLO name and [LanCrypto.buildTranscript] requires the bound name
+     * to fit, so an over-long local name (user-renamed device) must be truncated
+     * once here and that same value used for the HELLO, the transcript and
+     * PAIR_REQ -- truncating only one of them would desync the SAS / name check.
+     */
+    internal fun ownNameField(name: String): String =
+        FrameCodec.truncateUtf8(name, LanCrypto.MAX_NAME_BYTES)
+
     fun sendFiles(
         host: String,
         port: Int,
@@ -274,6 +325,7 @@ object TransferProtocol {
         onConfirmSas: (receiverName: String, sasCode: String) -> Boolean = { _, _ -> true },
         onProgress: (TransferProgress) -> Unit = {}
     ): Boolean {
+        val ownName = ownNameField(senderName)
         require(files.isNotEmpty()) { "No files to send" }
         val safeChunkBytes = chunkBytes.coerceIn(4 * 1024, MAX_CHUNK_BYTES)
         val socket = Socket()
@@ -286,27 +338,52 @@ object TransferProtocol {
             val input = DataInputStream(BufferedInputStream(s.getInputStream()))
             val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
 
-            // 1. Plain HELLO with ephemeral ECDH P-256 public key + random salt
+            // 1. Handshake v3, commit phase: exchange H(role ‖ pub ‖ nonce) + name
+            // before either side reveals its key, so the SAS cannot be ground.
             val ownKeys = LanCrypto.generateEcKeyPair()
-            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            val helloOut = JSONObject().apply {
+            val ownNonce = ByteArray(LanCrypto.NONCE_BYTES).also { SecureRandom().nextBytes(it) }
+            writeHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
+                put(
+                    "commit",
+                    encodeB64(LanCrypto.commitment(LanCrypto.ROLE_SENDER, ownKeys.public.encoded, ownNonce))
+                )
+                put("name", ownName)
+            })
+
+            val peerCommitHello = readHello(input)
+            val peerCommit = decodeFixedField(peerCommitHello, "commit", LanCrypto.COMMITMENT_BYTES)
+            val peerName = peerNameField(peerCommitHello)
+
+            // 2. Reveal phase: sender reveals first; the receiver reveals only
+            // after verifying our commitment, and we verify theirs in turn.
+            writeHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
                 put("pub", encodeB64(ownKeys.public.encoded))
-                put("salt", encodeB64(salt))
-                put("name", senderName)
-            }
-            FrameCodec.writeFrame(out, FrameCodec.TYPE_HELLO, 0L, helloOut.toString().toByteArray(Charsets.UTF_8))
-
-            val peerHelloFrame = FrameCodec.readFrame(input)
-            require(peerHelloFrame.type == FrameCodec.TYPE_HELLO) { "Expected HELLO from receiver" }
-            val peerHello = JSONObject(String(peerHelloFrame.payload, Charsets.UTF_8))
-            val peerPubBytes = decodeB64(peerHello.getString("pub"))
+                put("nonce", encodeB64(ownNonce))
+            })
+            val peerReveal = readHello(input)
+            val peerPubBytes = decodeB64(peerReveal.getString("pub"))
+            val peerNonce = decodeFixedField(peerReveal, "nonce", LanCrypto.NONCE_BYTES)
             val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
+            require(
+                LanCrypto.verifyCommitment(peerCommit, LanCrypto.ROLE_RECEIVER, peerPubBytes, peerNonce)
+            ) { "Receiver key commitment mismatch; aborting handshake" }
 
-            val sas = LanCrypto.deriveSasCode(ownKeys.public.encoded, peerPubBytes, salt)
+            val transcript = LanCrypto.buildTranscript(
+                senderName = ownName,
+                receiverName = peerName,
+                senderPublicKeyEncoded = ownKeys.public.encoded,
+                senderNonce = ownNonce,
+                receiverPublicKeyEncoded = peerPubBytes,
+                receiverNonce = peerNonce
+            )
+            val sas = LanCrypto.deriveSasCode(transcript)
             onSasReady(sas)
 
             // The name is peer-controlled text: one line, capped, for the confirm dialog.
-            val receiverName = peerHello.optString("name", "")
+            // (The transcript above binds the verbatim name, not this display copy.)
+            val receiverName = peerName
                 .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
                 .trim()
                 .take(48)
@@ -317,11 +394,12 @@ object TransferProtocol {
             }
 
             val shared = LanCrypto.deriveSharedSecret(ownKeys, peerPub)
-            val (s2rKey, r2sKey) = LanCrypto.deriveDirectionalKeys(shared, salt)
+            val (s2rKey, r2sKey) =
+                LanCrypto.deriveDirectionalKeys(shared, LanCrypto.deriveHkdfSalt(transcript))
             val cipher = LanSessionCipher(sendKey = s2rKey, recvKey = r2sKey, roleSalt = LanCrypto.ROLE_SENDER)
 
             cipher.use {
-                // 2. Encrypted PAIR_REQ
+                // 3. Encrypted PAIR_REQ
                 val filesArr = JSONArray()
                 var grandTotal = 0L
                 files.forEach { (meta, _) ->
@@ -335,7 +413,7 @@ object TransferProtocol {
                     })
                 }
                 val pairReq = JSONObject().apply {
-                    put("name", senderName)
+                    put("name", ownName)
                     put("totalBytes", grandTotal)
                     put("files", filesArr)
                 }
@@ -350,7 +428,7 @@ object TransferProtocol {
                     return false
                 }
 
-                // 3. Stream each file with resume offset accurately reflected in progress
+                // 4. Stream each file with resume offset accurately reflected in progress
                 var totalSent = 0L
                 val startedAt = System.currentTimeMillis()
                 for ((meta, openStream) in files) {
@@ -465,6 +543,7 @@ object TransferProtocol {
         /** How many newly received bytes between `.part.meta` writes (tests use a tiny value). */
         partMetaIntervalBytes: Long = PART_META_INTERVAL_BYTES
     ): Boolean {
+        val ownName = ownNameField(receiverName)
         if (!stagingDir.exists()) stagingDir.mkdirs()
         socket.tcpNoDelay = true
         socket.keepAlive = true
@@ -474,29 +553,54 @@ object TransferProtocol {
             val input = DataInputStream(BufferedInputStream(s.getInputStream()))
             val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
 
-            // 1. Plain HELLO
-            val peerHelloFrame = FrameCodec.readFrame(input)
-            require(peerHelloFrame.type == FrameCodec.TYPE_HELLO) { "Expected HELLO from sender" }
-            val peerHello = JSONObject(String(peerHelloFrame.payload, Charsets.UTF_8))
-            val peerPubBytes = decodeB64(peerHello.getString("pub"))
-            val salt = decodeB64(peerHello.getString("salt"))
-            require(salt.size in 16..64) { "Invalid session salt length" }
-            val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
+            // 1. Handshake v3, commit phase: the sender's commitment + name arrive
+            // first; we answer with our own commitment before seeing its key.
+            val peerCommitHello = readHello(input)
+            val peerCommit = decodeFixedField(peerCommitHello, "commit", LanCrypto.COMMITMENT_BYTES)
+            val peerName = peerNameField(peerCommitHello)
 
             val ownKeys = LanCrypto.generateEcKeyPair()
-            val helloReply = JSONObject().apply {
-                put("pub", encodeB64(ownKeys.public.encoded))
-                put("name", receiverName)
-            }
-            FrameCodec.writeFrame(out, FrameCodec.TYPE_HELLO, 0L, helloReply.toString().toByteArray(Charsets.UTF_8))
+            val ownNonce = ByteArray(LanCrypto.NONCE_BYTES).also { SecureRandom().nextBytes(it) }
+            writeHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
+                put(
+                    "commit",
+                    encodeB64(LanCrypto.commitment(LanCrypto.ROLE_RECEIVER, ownKeys.public.encoded, ownNonce))
+                )
+                put("name", ownName)
+            })
 
-            val sas = LanCrypto.deriveSasCode(peerPubBytes, ownKeys.public.encoded, salt)
+            // 2. Reveal phase: verify the sender's reveal against its commitment
+            // before revealing our own key+nonce; a mismatch aborts the session.
+            val peerReveal = readHello(input)
+            val peerPubBytes = decodeB64(peerReveal.getString("pub"))
+            val peerNonce = decodeFixedField(peerReveal, "nonce", LanCrypto.NONCE_BYTES)
+            val peerPub = LanCrypto.decodePublicKey(peerPubBytes)
+            require(
+                LanCrypto.verifyCommitment(peerCommit, LanCrypto.ROLE_SENDER, peerPubBytes, peerNonce)
+            ) { "Sender key commitment mismatch; aborting handshake" }
+            writeHello(out, JSONObject().apply {
+                put("v", LanCrypto.HANDSHAKE_VERSION)
+                put("pub", encodeB64(ownKeys.public.encoded))
+                put("nonce", encodeB64(ownNonce))
+            })
+
+            val transcript = LanCrypto.buildTranscript(
+                senderName = peerName,
+                receiverName = ownName,
+                senderPublicKeyEncoded = peerPubBytes,
+                senderNonce = peerNonce,
+                receiverPublicKeyEncoded = ownKeys.public.encoded,
+                receiverNonce = ownNonce
+            )
+            val sas = LanCrypto.deriveSasCode(transcript)
             val shared = LanCrypto.deriveSharedSecret(ownKeys, peerPub)
-            val (s2rKey, r2sKey) = LanCrypto.deriveDirectionalKeys(shared, salt)
+            val (s2rKey, r2sKey) =
+                LanCrypto.deriveDirectionalKeys(shared, LanCrypto.deriveHkdfSalt(transcript))
             val cipher = LanSessionCipher(sendKey = r2sKey, recvKey = s2rKey, roleSalt = LanCrypto.ROLE_RECEIVER)
 
             cipher.use {
-                // 2. Decrypt PAIR_REQ and validate metadata bounds. The sender may still be
+                // 3. Decrypt PAIR_REQ and validate metadata bounds. The sender may still be
                 // looking at its SAS confirm dialog, so allow the pair-wait window here too
                 // instead of the shorter transfer IO timeout.
                 s.soTimeout = PAIR_WAIT_TIMEOUT_MS.toInt()
@@ -524,8 +628,13 @@ object TransferProtocol {
                     )
                 }
 
+                // The name shown to the user must be the one bound into the SAS
+                // transcript during the handshake, not a different PAIR_REQ claim.
+                require(reqJson.optString("name", "") == peerName) {
+                    "PAIR_REQ name does not match handshake name"
+                }
                 // Peer-controlled text shown in a dialog/notification: one line, capped.
-                val rawSenderName = reqJson.optString("name", "")
+                val rawSenderName = peerName
                     .replace(Regex("[\\x00-\\x1F\\x7F]"), " ")
                     .trim()
                     .take(48)
@@ -544,7 +653,7 @@ object TransferProtocol {
                 }
                 writeEncrypted(out, cipher, FrameCodec.TYPE_PAIR_ACCEPT, "{}".toByteArray(Charsets.UTF_8))
 
-                // 3. Receive each file strictly matching approved PAIR_REQ entry
+                // 4. Receive each file strictly matching approved PAIR_REQ entry
                 var totalReceived = 0L
                 val startedAt = System.currentTimeMillis()
                 for (expectedMeta in approvedFiles) {

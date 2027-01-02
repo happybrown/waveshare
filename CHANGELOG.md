@@ -3,6 +3,25 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.29.1] - 2027-01-03
+### Security
+- **페어링 핸드셰이크 v3 — SAS 커밋먼트 (`security/LanCrypto`, `transfer/TransferSession`)**: 양쪽이 먼저 커밋먼트 H(역할‖공개키‖nonce)를 교환한 뒤에 키와 nonce를 공개하고, 역할·양쪽 nonce·기기 이름·핸드셰이크 버전을 길이 접두사 transcript로 묶어 SAS 코드와 HKDF salt를 유도합니다. v2에서는 보낸 쪽이 salt를 혼자 정할 수 있어 MITM이 SAS가 맞을 때까지 salt를 갈아 볼 수 있었는데, 이제 커밋먼트가 다르면 SAS 화면에 닿기 전에 중단합니다.
+  - ⚠️ **구버전과 연결 불가(의도적)**: 핸드셰이크 v2(v0.29.0 이하)와는 양방향 모두 연결을 거부하며 다운그레이드 경로가 없습니다. 양쪽 기기를 함께 업데이트해야 합니다.
+  - 기기 이름은 512 UTF-8 바이트로 코드 포인트를 깨지 않게 잘라 HELLO·transcript·PAIR_REQ에 같은 값을 씁니다.
+### Fixed
+- **파일 데이터 손실 차단 (`util/LocalCopyGuard`, `ui/FilesActivity`, `transfer/TransferSession`)**:
+  - **같은 폴더 덮어쓰기 붙여넣기 원본 삭제**: 삭제 전에 canonical 경로가 겹치는지(같은 경로, 대상이 원본 안·원본이 대상 안, 심링크·하드링크) 검사해 거부하고, 알 수 있는 SAF document id에도 같은 겹침 검사를 적용합니다.
+  - **읽을 수 없는 폴더의 복사 성공 처리**: `listFiles()`가 null이거나 `mkdirs()`가 실패하거나 쓰기가 짧았거나 복사 트리의 파일 수·바이트 합이 원본과 다르면 실패로 처리해 원본을 지우지 않습니다.
+  - **휴지통 순서와 ID**: 항목마다 복사 → 메타데이터 `commit()` 저장 → 원본 삭제 순서로 바꾸고 실패 시 롤백하며, 휴지통 ID는 UUID로 발급하고 이미 점유돼 있으면 다시 발급합니다.
+  - **SAF 자식 매칭 선형화**: 이름이 같은 자식은 해시 맵으로 먼저 1:1 확정하고, 이름이 바뀐 나머지만 파일은 길이 개수로, 폴더는 실패 후보 예산(전체 32개)·재귀 깊이 256으로 제한해 검증합니다.
+  - **XLSX 공유 문자열 OOM**: 공유 문자열을 셀당 32,767자 상한과 누적 문자 예산 안에서 `<t>` 런을 join 중에 자르고, 시트 문자 예산은 셀마다 검사합니다.
+- **이미지 편집 수정 (`ui/viewer/ImageViewerActivity`)**: `BitmapFactory`가 못 읽는 SVG는 AndroidSVG로 렌더해 편집하고, HEIF·AVIF 등은 API 28+ `ImageDecoder`로 폴백합니다(ImageDecoder가 이미 EXIF 회전을 적용하므로 두 번 돌리지 않음). 기록된 로컬 경로가 오래돼 못 읽으면 content URI로 폴백하고, "편집본을 준비하고 있어요" 진행 표시와 재진입 가드를 추가했으며, 회전·프로세스 종료 뒤에도 준비한 편집본을 잃지 않게 저장하고 완성본을 캐시 파일로 쓴 뒤 피커를 엽니다. JPEG 투명 픽셀은 검은색이 아닌 흰색 위에 합성합니다.
+- **EPUB 이미지 총량·예산 상한 (#69, `viewer/EpubReader`, `ui/viewer/BookViewerActivity`)**: 챕터 이미지를 한 장씩 읽어 디코딩 후 바이트를 해제하고, `readImages` 총량을 32MB로 제한하며 챕터 메모리 예산을 강제(남은 예산이 2MB 미만이면 추가 이미지 건너뜀)하고, 챕터당 이미지 블록을 64개로 제한합니다.
+- CI 컴파일 오류 수정: `LocalCopyGuard.newUniqueId` 호출을 명명 인자(`exists=`)로 바꿨습니다.
+### Changed
+- **동영상 재생 UI (삼성 갤러리 스타일, `ui/viewer/MediaViewerActivity`)**: 몰입 모드에서 컨트롤·시스템 바가 3초 뒤 함께 사라지고 탭하면 다시 나타납니다. 중앙에 큰 이전·재생/일시정지·다음 버튼을 두고, 배속 버튼에 현재 값(`1.0×`)을 표시하며, 화면비는 하단 바의 직접 버튼으로 옮겼습니다. 터치 잠금을 추가해 잠금 중에는 뒤로가기가 잠금 해제 버튼만 보여 줍니다.
+- 단위 테스트 `LocalCopyGuardTest` 23건, SAS 커밋먼트·transcript 테스트, 루프백 커밋먼트 불일치·v2 거부 테스트, `OfficeTextTest` 예산 테스트 3건, EPUB 이미지 총량·블록 수 상한 테스트 2건을 추가했습니다.
+
 ## [0.29.0] - 2027-01-01
 ### Changed
 - **팝업·다이얼로그 디자인 전면 통일 (`values/themes.xml`, `ui/WaveSheet`, `ui/DialogLayout`, `ui/WaveDialogs`)**: 기본 OS 팝업처럼 보이던 메뉴·확인창을 WaveShare Ocean 톤으로 한 번에 정리했습니다.

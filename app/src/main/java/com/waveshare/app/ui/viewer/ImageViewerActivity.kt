@@ -8,12 +8,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.PointF
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -84,9 +87,15 @@ class ImageViewerActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var slideRunnable: Runnable? = null
 
-    private var pendingBitmap: Bitmap? = null
-    private var pendingQuality = 90
-    private var pendingFormat = Bitmap.CompressFormat.JPEG
+    /**
+     * The finished edit waiting for the save picker, as a cache file rather than an
+     * in-memory bitmap: rotating (or the process dying) while the system picker is
+     * open recreates this activity, and a bitmap field would be lost, leaving the
+     * picker-created document empty. The path rides in savedInstanceState.
+     */
+    private var pendingEditFile: File? = null
+    private var editInProgress = false
+    private lateinit var editProgress: ProgressBar
 
     private val prefs by lazy { getSharedPreferences("viewer", MODE_PRIVATE) }
     private var slideshowMs = 5000L
@@ -102,30 +111,51 @@ class ImageViewerActivity : AppCompatActivity() {
     ) { uri -> onSaveTargetChosen(uri) }
 
     private fun onSaveTargetChosen(uri: Uri?) {
-        val bmp = pendingBitmap
-        pendingBitmap = null
-        if (uri == null || bmp == null) {
-            bmp?.recycle()
+        val file = pendingEditFile
+        pendingEditFile = null
+        if (uri == null) {
+            // Picker cancelled: no document was created, just drop the prepared edit.
+            file?.delete()
             return
         }
-        val quality = pendingQuality
-        val format = pendingFormat
+        if (file == null || !file.exists()) {
+            // The picker already created the document; remove it instead of leaving
+            // an empty file behind when the prepared edit is gone.
+            deleteCreatedDocument(uri)
+            toast(getString(R.string.viewer_save_failed))
+            return
+        }
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     contentResolver.openOutputStream(uri)?.use { out ->
-                        bmp.compress(format, quality, out)
+                        file.inputStream().use { input -> input.copyTo(out) }
+                        true
                     } ?: false
                 }.getOrDefault(false)
             }
+            file.delete()
+            if (!ok) deleteCreatedDocument(uri)
             toast(if (ok) getString(R.string.viewer_saved) else getString(R.string.viewer_save_failed))
-            if (ok) bmp.recycle()
         }
+    }
+
+    private fun deleteCreatedDocument(uri: Uri) {
+        runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         slideshowMs = prefs.getLong(KEY_SLIDE_MS, 5000L)
+        // Restore an edit prepared before recreation (rotation / process death while
+        // the save picker was open); stale prepared edits from earlier sessions go.
+        pendingEditFile = savedInstanceState?.getString(KEY_PENDING_EDIT)
+            ?.let { File(it) }?.takeIf { it.exists() }
+        runCatching {
+            cacheDir.listFiles { f -> f.name.startsWith(PENDING_EDIT_PREFIX) }
+                ?.filter { it.absolutePath != pendingEditFile?.absolutePath }
+                ?.forEach { it.delete() }
+        }
 
         val token = intent.getLongExtra(ViewerLauncher.EXTRA_TOKEN, -1L)
         val startIndex = intent.getIntExtra(ViewerLauncher.EXTRA_INDEX, 0)
@@ -161,7 +191,14 @@ class ImageViewerActivity : AppCompatActivity() {
         if (slideshow) stopSlideshow()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingEditFile?.let { outState.putString(KEY_PENDING_EDIT, it.absolutePath) }
+    }
+
     override fun onDestroy() {
+        // Rotation keeps the prepared edit for the recreated activity; finishing drops it.
+        if (isFinishing) pendingEditFile?.delete()
         stopSlideshow()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -217,6 +254,15 @@ class ImageViewerActivity : AppCompatActivity() {
         bottom.text(getString(R.string.viewer_more)) { showMoreMenu() }
         bottomContainer.addView(bottomBar)
         root.addView(bottomContainer)
+
+        // Decoding/transforming a large photo takes a moment; without feedback the
+        // edit tap looks like it did nothing until the save picker appears.
+        editProgress = ProgressBar(this).apply {
+            layoutParams = FrameLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.CENTER }
+            contentDescription = getString(R.string.viewer_edit_preparing)
+            visibility = View.GONE
+        }
+        root.addView(editProgress)
 
         return root
     }
@@ -426,10 +472,15 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     private fun openItemStream(item: ViewerItem): InputStream? {
-        item.localFile?.let { f -> return runCatching { f.inputStream() }.getOrNull() }
         if (item.isZipEntry) {
             val f = ViewerSource.resolveLocal(this, item) ?: return null
             return runCatching { f.inputStream() }.getOrNull()
+        }
+        // A recorded file path can be stale or unreadable (moved file, revoked
+        // all-files access) while the content URI still opens; fall back to it
+        // instead of failing the edit outright.
+        item.localFile?.takeIf { it.exists() && it.canRead() }?.let { f ->
+            runCatching { f.inputStream() }.getOrNull()?.let { return it }
         }
         return runCatching { contentResolver.openInputStream(item.uri) }.getOrNull()
     }
@@ -629,64 +680,97 @@ class ImageViewerActivity : AppCompatActivity() {
         transform: (Bitmap) -> Bitmap
     ) {
         val item = items.getOrNull(index) ?: return
+        // One edit at a time: a second tap while decoding must not queue a second
+        // save picker behind the first.
+        if (editInProgress) return
+        editInProgress = true
+        editProgress.visibility = View.VISIBLE
         lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) { decodeForEdit(item, resizeTo ?: 4096) }
-            if (bmp == null) {
-                toast(getString(R.string.viewer_edit_failed))
-                return@launch
-            }
-            val transformed = withContext(Dispatchers.IO) {
-                runCatching { transform(bmp) }.getOrNull()
-            }
-            if (transformed == null) {
-                toast(getString(R.string.viewer_edit_failed))
-                return@launch
-            }
-            val out = if (resizeTo != null) {
-                val scaled = withContext(Dispatchers.IO) {
-                    runCatching { scaleExact(transformed, resizeTo) }.getOrNull()
-                }
-                if (scaled == null) {
-                    transformed.recycle()
+            try {
+                val bmp = withContext(Dispatchers.IO) { decodeForEdit(item, resizeTo ?: 4096) }
+                if (bmp == null) {
                     toast(getString(R.string.viewer_edit_failed))
                     return@launch
                 }
-                scaled
-            } else {
-                transformed
-            }
-            // JPEG has no alpha: composite transparency onto white instead of the
-            // black background a raw flatten would produce.
-            val finalOut = if (forceJpeg && out.hasAlpha()) {
-                // Flattening allocates a second full-size bitmap; on OOM keep the
-                // original (dark transparency) rather than crashing the edit.
-                withContext(Dispatchers.IO) {
-                    runCatching { flattenOnWhite(out) }.getOrNull()
-                } ?: out
-            } else {
-                out
-            }
-            // A previous edit that never got saved must not leak its bitmap.
-            pendingBitmap?.recycle()
-            pendingBitmap = finalOut
-            pendingQuality = quality
-            val ext = ViewerKind.extensionOf(item.name)
-            val keepPng = !forceJpeg && (ext == "png" || ext == "webp")
-            pendingFormat = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            val base = item.name.substringBeforeLast('.', item.name)
-            val suffix = when {
-                resizeTo == 1080 -> "-1080"
-                resizeTo == 2048 -> "-2048"
-                quality == 80 && !keepPng -> "-80"
-                else -> "-edit"
-            }
-            val fileName = "$base$suffix." + if (keepPng) "png" else "jpg"
-            runCatching {
-                if (keepPng) savePngLauncher.launch(fileName) else saveJpegLauncher.launch(fileName)
-            }.onFailure {
-                if (pendingBitmap === finalOut) pendingBitmap = null
+                val transformed = withContext(Dispatchers.IO) {
+                    runCatching { transform(bmp) }.getOrNull()
+                }
+                if (transformed == null) {
+                    bmp.recycle()
+                    toast(getString(R.string.viewer_edit_failed))
+                    return@launch
+                }
+                val out = if (resizeTo != null) {
+                    val scaled = withContext(Dispatchers.IO) {
+                        runCatching { scaleExact(transformed, resizeTo) }.getOrNull()
+                    }
+                    if (scaled == null) {
+                        transformed.recycle()
+                        toast(getString(R.string.viewer_edit_failed))
+                        return@launch
+                    }
+                    scaled
+                } else {
+                    transformed
+                }
+                // JPEG has no alpha: composite transparency onto white instead of the
+                // black background a raw flatten would produce.
+                val finalOut = if (forceJpeg && out.hasAlpha()) {
+                    // Flattening allocates a second full-size bitmap; on OOM keep the
+                    // original (dark transparency) rather than crashing the edit.
+                    withContext(Dispatchers.IO) {
+                        runCatching { flattenOnWhite(out) }.getOrNull()
+                    } ?: out
+                } else {
+                    out
+                }
+                val ext = ViewerKind.extensionOf(item.name)
+                val keepPng = !forceJpeg && (ext == "png" || ext == "webp" || ext == "svg")
+                val format = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                // Persist the finished edit before opening the picker so recreation
+                // (rotation, process death behind the picker) cannot lose it.
+                val prepared = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val file = File(
+                            cacheDir,
+                            PENDING_EDIT_PREFIX + System.currentTimeMillis() +
+                                if (keepPng) ".png" else ".jpg"
+                        )
+                        val written = file.outputStream().use { stream ->
+                            finalOut.compress(format, quality, stream)
+                        }
+                        if (written && file.length() > 0L) file else {
+                            file.delete()
+                            null
+                        }
+                    }.getOrNull()
+                }
                 finalOut.recycle()
-                toast(getString(R.string.viewer_edit_failed))
+                if (prepared == null) {
+                    toast(getString(R.string.viewer_edit_failed))
+                    return@launch
+                }
+                // A previous edit that never got saved must not leak its file.
+                pendingEditFile?.delete()
+                pendingEditFile = prepared
+                val base = item.name.substringBeforeLast('.', item.name)
+                val suffix = when {
+                    resizeTo == 1080 -> "-1080"
+                    resizeTo == 2048 -> "-2048"
+                    quality == 80 && !keepPng -> "-80"
+                    else -> "-edit"
+                }
+                val fileName = "$base$suffix." + if (keepPng) "png" else "jpg"
+                runCatching {
+                    if (keepPng) savePngLauncher.launch(fileName) else saveJpegLauncher.launch(fileName)
+                }.onFailure {
+                    if (pendingEditFile === prepared) pendingEditFile = null
+                    prepared.delete()
+                    toast(getString(R.string.viewer_edit_failed))
+                }
+            } finally {
+                editInProgress = false
+                editProgress.visibility = View.GONE
             }
         }
     }
@@ -724,15 +808,62 @@ class ImageViewerActivity : AppCompatActivity() {
         return out
     }
 
-    private fun decodeForEdit(item: ViewerItem, maxDim: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openItemStream(item)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    private fun decodeForEdit(item: ViewerItem, maxDim: Int): Bitmap? = runCatching {
+        // SVG is displayed through AndroidSVG, not BitmapFactory; edit the same
+        // rendering instead of failing every SVG edit.
+        if (ViewerKind.extensionOf(item.name) == "svg") {
+            val rendered = renderSvg(item, ViewerSource.resolveLocal(this, item))
+                ?: return@runCatching null
+            return@runCatching if (maxOf(rendered.width, rendered.height) > maxDim) {
+                scaleExact(rendered, maxDim)
+            } else {
+                rendered
+            }
+        }
         val budget = if (DeviceTier.isLowRamTier(this)) 12L * 1024 * 1024 else 32L * 1024 * 1024
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openItemStream(item)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // HEIF/AVIF/animated WebP and friends: BitmapFactory cannot read them on
+            // every device even though the viewer displays them.
+            return@runCatching decodeWithImageDecoder(item, maxDim, budget)
+        }
         val sample = ImageSampling.chooseSample(bounds.outWidth, bounds.outHeight, maxDim, budget)
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = openItemStream(item)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
-        return applyExif(bmp, readExifOrientation(item, null))
+        val bmp = openItemStream(item)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: return@runCatching decodeWithImageDecoder(item, maxDim, budget)
+        applyExif(bmp, readExifOrientation(item, ViewerSource.resolveLocal(this, item)))
+    }.getOrNull()
+
+    /**
+     * API 28+ fallback decoder for formats BitmapFactory rejects (HEIF, AVIF, ...).
+     *
+     * No [applyExif] here, unlike the BitmapFactory path: ImageDecoder already
+     * returns display-oriented pixels -- it applies the EXIF orientation for
+     * JPEG/WebP and the container irot/imir transform for HEIF/AVIF (whose EXIF
+     * Orientation tag, when present, merely repeats that same rotation).
+     * Applying the EXIF tag again would rotate portrait photos twice.
+     */
+    private fun decodeWithImageDecoder(item: ViewerItem, maxDim: Int, budget: Long): Bitmap? {
+        if (Build.VERSION.SDK_INT < 28) return null
+        return runCatching {
+            val local = ViewerSource.resolveLocal(this, item)
+                ?.takeIf { it.exists() && it.canRead() }
+            val source = if (local != null) {
+                ImageDecoder.createSource(local)
+            } else if (!item.isZipEntry) {
+                ImageDecoder.createSource(contentResolver, item.uri)
+            } else {
+                return@runCatching null
+            }
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val sample = ImageSampling.chooseSample(
+                    info.size.width, info.size.height, maxDim, budget
+                )
+                if (sample > 1) decoder.setTargetSampleSize(sample)
+            }
+        }.getOrNull()
     }
 
     private fun applyExif(src: Bitmap, ori: Int): Bitmap {
@@ -933,6 +1064,8 @@ class ImageViewerActivity : AppCompatActivity() {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val KEY_SLIDE_MS = "slide_ms"
+        private const val KEY_PENDING_EDIT = "pending_edit_file"
+        private const val PENDING_EDIT_PREFIX = "edit-pending-"
         private const val MAX_SVG_BYTES = 2 * 1024 * 1024
     }
 }
