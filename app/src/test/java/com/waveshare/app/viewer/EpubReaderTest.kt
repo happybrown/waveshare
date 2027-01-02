@@ -429,4 +429,21 @@ class EpubReaderTest {
             .filterIsInstance<EpubReader.Block.Image>()
         assertEquals(EpubReader.MAX_IMAGE_BLOCKS, images.size)
     }
+
+    @Test
+    fun tinyParagraphFloodIsCappedInBlocks() {
+        val body = org.jsoup.Jsoup.parse(
+            "<html><body>" + "<p>x</p>".repeat(EpubReader.MAX_BLOCKS_PER_SECTION + 500) + "</body></html>"
+        ).body()
+        val blocks = EpubReader.extractBlocks(body, "")
+        assertTrue(blocks.size <= EpubReader.MAX_BLOCKS_PER_SECTION)
+    }
+
+    @Test
+    fun deepNestingDoesNotOverflow() {
+        val html = "<html><body>" + "<div>".repeat(500) + "깊은 본문" + "</div>".repeat(500) + "</body></html>"
+        val body = org.jsoup.Jsoup.parse(html).body()
+        // Depth-capped walk returns instead of recursing without bound.
+        EpubReader.extractBlocks(body, "")
+    }
 }
