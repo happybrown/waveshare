@@ -3,7 +3,7 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
-## [0.30.3] - 2027-01-03
+## [0.30.4] - 2027-01-03
 ### Fixed
 - **slowloris·온라인 SAS grinding 방어 (`transfer/TransferSession`, `transfer/TransferGuards`)**: 단계별 총 데드라인(핸드셰이크 30초, 페어링 대기 80초, 청크 무진행 60초)을 둬 1바이트씩 흘리는 연결이 수신 슬롯을 영원히 점유하지 못하게 했습니다. IP당 동시 연결 2개·분당 핸드셰이크 시도 30회로 제한하고, 빈 청크 반복 상한과 진행 알림 스로틀(250ms)을 적용했습니다.
 - **EPUB/Office 구조 개수 상한 (`viewer/EpubReader`, `viewer/OfficeText`, `ui/viewer/BookViewerActivity`)**: 섹션 2000·챕터당 블록 2000·DOM walk 노드/깊이 상한, 공유 문자열 10만·문단 5만·슬라이드 2000·시트/행/셀 상한을 둬 작은 요소 수십만 개로 뷰가 폭발하지 않게 했습니다. 챕터 이미지 총 해압 바이트 예산(실패한 디코딩 포함)을 적용했습니다.
@@ -11,6 +11,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semant
 - **UDP beacon 방어 (`discovery/BeaconGuard`)**: 소스 IP당 device id 4개 상한, 신선한 id의 다른 IP 하이재킹 거부, 패킷 rate-limit과 목록 발행 디바운스를 적용했습니다.
 - **저장공간 예약·`.part` TTL·수신 검증 (`service/TransferForegroundService`, `transfer/TransferSession`, `ui/MainActivity`)**: 동시 세션이 같은 여유 공간을 중복 계산하지 않도록 세션 간 예약을 도입하고, 7일 지난 `.part`를 정리하며, 총량 상한(40GB)과 sha256 64자리 hex 형식 검증을 PAIR 단계에 추가했습니다. 수락 다이얼로그는 위험 파일을 먼저 ⚠로 표시합니다.
 - 단위 테스트 추가(TransferGuards, QR 거부, EPUB 블록 상한, Office 공유 문자열 상한).
+
+## [0.30.3] - 2027-01-03
+### Fixed
+- **동영상 플레이어 컨트롤 겹침 수정 (`ui/viewer/MediaViewerActivity`, `ui/viewer/ViewerChrome`)**: v0.29.1에서 만든 사용자 컨트롤(중앙 이전/재생/다음, 하단 `1.0× · 화면비 · 자막 · 잠금 · 더보기`)이 Media3 `PlayerView`의 기본 컨트롤을 끄지 않은 채 그 위에 그려져 두 컨트롤 층이 겹쳤습니다. 세로 화면에서 `00:05`·`1.0×`·`00:18`이 같은 줄에 포개지고, 기본 컨트롤의 설정 톱니와 5초/15초 건너뛰기 아이콘까지 함께 보이던 문제입니다.
+  - `PlayerView.useController = false`로 기본 컨트롤을 완전히 끄고, 비디오 컨트롤을 전부 직접 그립니다. 화면을 한 번 탭하면 크롬이 숨고/나타나며, 재생 중 3초 뒤 자동으로 사라지고 일시정지 중에는 유지됩니다.
+  - **하단 바를 두 줄로 분리**: 1줄은 `[00:05] ───●───── [00:18]`(경과 시간·시크바·전체 시간이 서로 겹치지 않음, 드래그 탐색 지원), 2줄은 `1.0× · 화면비 · 자막 · 잠금 · 더보기`가 화면 폭을 5등분해 한 줄에 균등 배치(360dp에서도 잘리지 않고, 터치 영역 48dp 이상).
+  - **중앙 이동 버튼 5종**: 이전 · 10초 뒤로 · 재생/일시정지 · 10초 앞으로 · 다음. 기본 컨트롤이 쓰던 Media3 기본값(뒤로 5초, 앞으로 15초)의 불일치를 없애고 음악 플레이어와 같은 ±10초(`AudioPlayerLogic.SEEK_STEP_MS`)로 통일했습니다.
+  - 새 문자열 `viewer_media_seek`(시크바 접근성 설명) 추가.
 
 ## [0.30.2] - 2027-01-03
 ### Fixed
