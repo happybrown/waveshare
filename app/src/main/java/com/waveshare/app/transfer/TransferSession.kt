@@ -130,7 +130,6 @@ object TransferProtocol {
     /** No chunk progress for this long ends the session (empty chunks do not reset it). */
     internal const val CHUNK_PROGRESS_DEADLINE_MS = 60_000L
     internal const val MAX_EMPTY_CHUNKS = 100
-    private const val PROGRESS_THROTTLE_MS = 250L
 
     private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -504,7 +503,6 @@ object TransferProtocol {
 
                 // 4. Stream each file with resume offset accurately reflected in progress
                 var totalSent = 0L
-                var lastProgressAtMs = 0L
                 val startedAt = System.currentTimeMillis()
                 for ((meta, openStream) in files) {
                     val metaJson = JSONObject().apply {
@@ -546,11 +544,10 @@ object TransferProtocol {
                             deadlineIn.arm(CHUNK_PROGRESS_DEADLINE_MS)
                             sentForFile += read
                             totalSent += read
-                            // Throttle: a progress event per chunk floods the
-                            // notification/UI on fast links for no benefit.
+                            // Progress is reported per chunk; throttling for the
+                            // notification/UI happens in those layers, not here,
+                            // so observers see every chunk boundary.
                             val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastProgressAtMs < PROGRESS_THROTTLE_MS) continue
-                            lastProgressAtMs = nowMs
                             val elapsedSec = maxOf(0.05, (nowMs - startedAt) / 1000.0)
                             onProgress(
                                 TransferProgress(
@@ -850,7 +847,6 @@ object TransferProtocol {
                     }
                     var metaSavedAtBytes = resumeOffset
                     var emptyChunks = 0
-                    var lastProgressAtMs = 0L
                     try {
                         FileOutputStream(partFile, resumeOffset > 0L).use { fos ->
                             while (fileBytes < fileSize) {
@@ -883,10 +879,6 @@ object TransferProtocol {
                                     metaSavedAtBytes = fileBytes
                                 }
                                 val nowMs = System.currentTimeMillis()
-                                if (nowMs - lastProgressAtMs < PROGRESS_THROTTLE_MS &&
-                                    fileBytes < fileSize
-                                ) continue
-                                lastProgressAtMs = nowMs
                                 val elapsedSec = maxOf(0.05, (nowMs - startedAt) / 1000.0)
                                 onProgress(
                                     TransferProgress(
