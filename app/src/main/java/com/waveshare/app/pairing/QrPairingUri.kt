@@ -53,7 +53,14 @@ sealed class QrPairResult {
  *
  * - Only `waveshare://pair` links and plain `host:port` / `[ipv6]:port` addresses (the
  *   existing manual-connect format) are accepted; any other scheme, control character,
- *   oversized input, bad port (must be 1..65535) or non-IP host is rejected.
+ *   oversized input, bad port or non-IP host is rejected.
+ * - The endpoint must be a private/link-local LAN address on a non-privileged port
+ *   (1024..65535). A QR code is untrusted input: without this, a printed code could
+ *   make the phone dial a public IP or an internal service port and send it a HELLO
+ *   carrying the device name. WaveShare only ever talks to the same Wi-Fi.
+ * - The optional `t` token is NOT a security element: it is format-checked and
+ *   discarded, never bound into the handshake transcript. Pairing security comes
+ *   from the SAS comparison alone; do not treat a token-bearing code as trusted.
  * - Text is percent-encoded as UTF-8 (space is `%20`, `+` is a literal plus) so Korean
  *   device names round-trip exactly.
  */
@@ -90,8 +97,10 @@ object QrPairingUri {
      */
     fun encode(host: String, port: Int, name: String? = null, token: String? = null): String {
         val cleanHost = host.trim()
-        require(cleanHost.isNotEmpty() && isValidHost(cleanHost)) { "invalid host: $host" }
-        require(port in 1..65535) { "invalid port: $port" }
+        require(cleanHost.isNotEmpty() && isValidHost(cleanHost) && isLanHost(cleanHost)) {
+            "invalid host: $host"
+        }
+        require(port in 1024..65535) { "invalid port: $port" }
         val sb = StringBuilder()
         sb.append(PREFIX).append("?v=").append(VERSION)
         sb.append("&ip=").append(percentEncode(cleanHost))
@@ -191,7 +200,7 @@ object QrPairingUri {
         var host = decodedIp.trim()
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length - 1)
         if (host.isEmpty()) return QrPairResult.Invalid(QrReject.MISSING_IP)
-        if (!isValidHost(host)) return QrPairResult.Invalid(QrReject.INVALID_HOST)
+        if (!isValidHost(host) || !isLanHost(host)) return QrPairResult.Invalid(QrReject.INVALID_HOST)
 
         val port: Int = if (!params.containsKey("port")) {
             defaultPort
@@ -200,7 +209,7 @@ object QrPairingUri {
                 ?: return QrPairResult.Invalid(QrReject.INVALID_ENCODING)
             parsePort(decodedPort) ?: return QrPairResult.Invalid(QrReject.INVALID_PORT)
         }
-        if (port !in 1..65535) return QrPairResult.Invalid(QrReject.INVALID_PORT)
+        if (port !in 1024..65535) return QrPairResult.Invalid(QrReject.INVALID_PORT)
 
         var deviceName: String? = null
         params["name"]?.let { rawName ->
@@ -228,8 +237,10 @@ object QrPairingUri {
             ?: return QrPairResult.Invalid(
                 if (looksLikeBadPort(raw)) QrReject.INVALID_PORT else QrReject.INVALID_HOST
             )
-        if (!isValidHost(parsed.host)) return QrPairResult.Invalid(QrReject.INVALID_HOST)
-        if (parsed.port !in 1..65535) return QrPairResult.Invalid(QrReject.INVALID_PORT)
+        if (!isValidHost(parsed.host) || !isLanHost(parsed.host)) {
+            return QrPairResult.Invalid(QrReject.INVALID_HOST)
+        }
+        if (parsed.port !in 1024..65535) return QrPairResult.Invalid(QrReject.INVALID_PORT)
         return QrPairResult.Valid(PairingTarget(host = parsed.host, port = parsed.port))
     }
 
@@ -242,12 +253,35 @@ object QrPairingUri {
         }
     }
 
-    /** Digits only, 1..65535; rejects `0`, `70000`, `-1`, `abc`, ` +80 `. */
+    /** Digits only, 1024..65535 (non-privileged); rejects `0`, `80`, `70000`, `-1`, `abc`. */
     private fun parsePort(raw: String): Int? {
         if (raw.isEmpty() || raw.length > 5) return null
         if (!raw.all { it in '0'..'9' }) return null
         val value = raw.toIntOrNull() ?: return null
-        return if (value in 1..65535) value else null
+        return if (value in 1024..65535) value else null
+    }
+
+    /**
+     * Private / link-local LAN addresses only: RFC1918 IPv4, IPv4 link-local
+     * (169.254/16), IPv6 link-local (fe80::/10) and unique-local (fc00::/7).
+     * Loopback and public addresses are refused.
+     */
+    internal fun isLanHost(host: String): Boolean {
+        if (host.contains(':')) {
+            val addr = runCatching { InetAddress.getByName(host.substringBefore('%')) }
+                .getOrNull() as? Inet6Address ?: return false
+            // isSiteLocalAddress covers the deprecated fec0::/10, not ULA, so
+            // check fc00::/7 by hand.
+            val first = addr.address.firstOrNull()?.toInt()?.and(0xFF) ?: return false
+            return addr.isLinkLocalAddress || (first and 0xFE) == 0xFC
+        }
+        val parts = host.split('.').map { it.toIntOrNull() ?: return false }
+        if (parts.size != 4) return false
+        val (a, b) = parts[0] to parts[1]
+        return a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254)
     }
 
     /** An IPv4 literal (four 0..255 octets) or an IPv6 literal; host names are not dialed. */
