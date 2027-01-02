@@ -3,6 +3,15 @@
 All notable changes to **WaveShare** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) & Semantic Versioning.
 
+## [0.30.3] - 2027-01-03
+### Fixed
+- **slowloris·온라인 SAS grinding 방어 (`transfer/TransferSession`, `transfer/TransferGuards`)**: 단계별 총 데드라인(핸드셰이크 30초, 페어링 대기 80초, 청크 무진행 60초)을 둬 1바이트씩 흘리는 연결이 수신 슬롯을 영원히 점유하지 못하게 했습니다. IP당 동시 연결 2개·분당 핸드셰이크 시도 30회로 제한하고, 빈 청크 반복 상한과 진행 알림 스로틀(250ms)을 적용했습니다.
+- **EPUB/Office 구조 개수 상한 (`viewer/EpubReader`, `viewer/OfficeText`, `ui/viewer/BookViewerActivity`)**: 섹션 2000·챕터당 블록 2000·DOM walk 노드/깊이 상한, 공유 문자열 10만·문단 5만·슬라이드 2000·시트/행/셀 상한을 둬 작은 요소 수십만 개로 뷰가 폭발하지 않게 했습니다. 챕터 이미지 총 해압 바이트 예산(실패한 디코딩 포함)을 적용했습니다.
+- **QR 주소/포트 제한 (`pairing/QrPairingUri`)**: 사설/링크-로컬 LAN 주소와 비특권 포트(1024 이상)만 허용합니다. 공인 IP·루프백·특권 포트로 접속해 기기 이름이 담긴 HELLO를 보내는 QR을 거부합니다. `t` 토큰은 보안 요소가 아님을 명시했습니다.
+- **UDP beacon 방어 (`discovery/BeaconGuard`)**: 소스 IP당 device id 4개 상한, 신선한 id의 다른 IP 하이재킹 거부, 패킷 rate-limit과 목록 발행 디바운스를 적용했습니다.
+- **저장공간 예약·`.part` TTL·수신 검증 (`service/TransferForegroundService`, `transfer/TransferSession`, `ui/MainActivity`)**: 동시 세션이 같은 여유 공간을 중복 계산하지 않도록 세션 간 예약을 도입하고, 7일 지난 `.part`를 정리하며, 총량 상한(40GB)과 sha256 64자리 hex 형식 검증을 PAIR 단계에 추가했습니다. 수락 다이얼로그는 위험 파일을 먼저 ⚠로 표시합니다.
+- 단위 테스트 추가(TransferGuards, QR 거부, EPUB 블록 상한, Office 공유 문자열 상한).
+
 ## [0.30.2] - 2027-01-03
 ### Fixed
 - **릴리스 워크플로 태그 고정·검증 (`.github/workflows/release.yml`, `android-build.yml`)**: 수동 실행 시 입력 태그 커밋을 체크아웃하고 릴리스 `tag_name`을 고정합니다. 이전에는 기본 브랜치 HEAD를 입력 태그 버전명으로 배포할 수 있었습니다. 빌드 전 단위 테스트, `apksigner verify` 서명 검증, `.sha256` 체크섬 파일 생성을 추가해 인앱 업데이트가 체크섬 없이 실패하지 않게 했습니다. CI는 시스템 Gradle 대신 래퍼(`./gradlew`)를 쓰고 릴리스(R8) 빌드도 검증합니다. `gradlew` 실행 비트를 켰습니다.
